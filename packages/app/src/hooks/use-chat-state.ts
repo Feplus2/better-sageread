@@ -198,7 +198,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
 
   const messagesRef = useRef<UIMessage[]>([]);
   const reasoningTimesRef = useRef<{ [messageId: string]: ReasoningTimes }>({});
-  // 时间感知兜底（2026-10-20）：本次会话内 user 消息的发送时刻（秒）。
+  // 消息时间元数据兜底（UI/导出使用）：本次会话内 user 消息的发送时刻（秒）。
   // 落库前若 SDK 快照把 handleSubmit 补的 createdAt 丢了，用它补回；历史旧消息不在表内、不追溯。
   const userSentAtRef = useRef<Map<string, number>>(new Map());
 
@@ -217,7 +217,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       let current: { threadId: string; msgs: UIMessage[] } | null = { threadId, msgs };
       while (current) {
         try {
-          // 时间感知兜底：user 消息缺 createdAt 时用本次会话记录的发送时刻补齐（幂等；历史旧消息无记录不补）
+          // 消息时间元数据兜底：user 消息缺 createdAt 时用本次会话记录的发送时刻补齐（幂等；历史旧消息无记录不补）
           const msgsWithUserTimes = current.msgs.map((msg) => {
             if (msg.role !== "user") return msg;
             const existing = (msg.metadata as MessageMetadata) || {};
@@ -1066,8 +1066,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       setImages([]);
       setFiles([]);
 
-      // 时间感知（2026-10-20）：user 消息此前不落 createdAt（只有 assistant 在 onFinish 写），
-      // 导致历史 user 提问无法带时间戳。发送前钉一个发送时刻，随 metadata 落库（幂等：已有不覆盖）。
+      // 消息时间元数据：发送前钉一个发送时刻，随 metadata 落库，供 UI/导出使用（幂等：已有不覆盖）。
       const sentAtSeconds = Math.floor(Date.now() / 1000);
 
       try {

@@ -91,6 +91,7 @@ await esbuild.build({
   outfile,
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   alias: { "@": src },
+  define: { "import.meta.env.DEV": "true" },
   nodePaths: [join(root, "packages/app/node_modules")],
   loader: { ".css": "empty", ".svg": "dataurl", ".png": "dataurl", ".woff": "dataurl", ".woff2": "dataurl" },
   logLevel: "silent",
@@ -375,10 +376,10 @@ await test("长度截断的回答提供继续生成，普通回答保留重新�
   }
 });
 
-await test("历史时间前缀是只读元数据且不允许无请求回声", () => {
-  assert.match(SHARED_HOUSE_RULES, /只读元数据/);
-  assert.match(SHARED_HOUSE_RULES, /除非用户明确要求/);
-  assert.match(SHARED_HOUSE_RULES, /Thought/);
+await test("共享规则保留当前时间且不描述历史时间前缀", () => {
+  assert.match(SHARED_HOUSE_RULES, /【当前时间】/);
+  assert.match(SHARED_HOUSE_RULES, /不要臆测当前时间/);
+  assert.doesNotMatch(SHARED_HOUSE_RULES, /历史消息的时间前缀|只读元数据|\[YYYY-MM-DD HH:mm\]/);
 });
 
 console.log(`\n结果：${passed} passed, ${failed} failed`);

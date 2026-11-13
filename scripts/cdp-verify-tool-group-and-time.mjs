@@ -109,6 +109,8 @@ const expression = `
   const timestampPattern = /\\[\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}\\]/;
   const cleanText = (value) => String(value ?? "").replace(/\\s+/g, " ").trim();
   const comparable = (value) => cleanText(String(value ?? "").replace(/[*\`]/g, ""));
+  const promptEvidenceOk = (evidence) =>
+    evidence.historyTextPreserved && !evidence.hasHistoryPrefixRule && evidence.hasCurrentTime;
 
   async function renderMessage(message, keepMounted) {
     const host = document.createElement("div");
@@ -157,11 +159,12 @@ const expression = `
           return async (options) => {
             const serialized = JSON.stringify(options.prompt ?? []);
             promptEvidence = {
-              hasHistoryTimestamp:
-                timestampPattern.test(serialized) &&
+              historyTextPreserved:
+                !timestampPattern.test(serialized) &&
                 serialized.includes("之前的普通问题") &&
                 serialized.includes("之前的普通回答"),
-              hasReadOnlyRule: serialized.includes("只读元数据") && serialized.includes("Thought"),
+              hasHistoryPrefixRule:
+                serialized.includes("历史消息的时间前缀") || serialized.includes("只读元数据"),
               hasCurrentTime: serialized.includes("【当前时间】"),
             };
             return value.call(target, options);
@@ -226,7 +229,7 @@ const expression = `
       const finalMarker = comparable(finalText.split("\\n").find((line) => line.trim()) ?? finalText).slice(0, 80);
       results.push({
         scenario: "tools-" + directory,
-        pass: toolParts.length >= 2 && effectiveName(toolParts.find((part) => effectiveName(part) === "manageThreads") ?? {}) === "manageThreads" && toolParts.some((part) => effectiveName(part) === "manageSkill") && interstitialText.includes("我先核对对话，再核对技能") && finalText.length >= 80 && rawTimestamp.length === 0 && runResult.dom.groupCount === 1 && group?.summary.includes("已调用 " + toolParts.length + " 个工具") && group?.expanded === "true" && group?.content.includes("我先核对对话，再核对技能") && !comparable(group?.content).includes(finalMarker) && comparable(runResult.dom.text).includes(finalMarker),
+        pass: promptEvidenceOk(runResult.promptEvidence) && toolParts.length >= 2 && effectiveName(toolParts.find((part) => effectiveName(part) === "manageThreads") ?? {}) === "manageThreads" && toolParts.some((part) => effectiveName(part) === "manageSkill") && interstitialText.includes("我先核对对话，再核对技能") && finalText.length >= 80 && rawTimestamp.length === 0 && runResult.dom.groupCount === 1 && group?.summary.includes("已调用 " + toolParts.length + " 个工具") && group?.expanded === "true" && group?.content.includes("我先核对对话，再核对技能") && !comparable(group?.content).includes(finalMarker) && comparable(runResult.dom.text).includes(finalMarker),
         selected: selected.providerId + "/" + selected.modelId,
         toolCount: toolParts.length,
         tools: toolParts.map(effectiveName),
@@ -292,6 +295,7 @@ const expression = `
         results.push({
           scenario: name,
           pass:
+            promptEvidenceOk(runResult.promptEvidence) &&
             semantics &&
             (name === "explicit" ? finalTimestampCount === 1 : timestampCount === 0) &&
             comparable(runResult.dom.text).includes(

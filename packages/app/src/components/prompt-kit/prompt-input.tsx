@@ -2,7 +2,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import { applyCompositionPairing, applyPairedPunctuation } from "@/lib/pair-punctuation";
 import { cn } from "@/lib/utils";
-import React, { createContext, useContext, useEffect, useRef, useState } from "react";
+import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 type PromptInputContextType = {
   isLoading: boolean;
@@ -89,16 +89,20 @@ export type PromptInputTextareaProps = {
 function PromptInputTextarea({ className, onKeyDown, disableAutosize = false, ...props }: PromptInputTextareaProps) {
   const { value, setValue, maxHeight, onSubmit, disabled, textareaRef } = usePromptInput();
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: <explanation>
-  useEffect(() => {
+  // 必须在绘制前完成：height = auto 会让溢出 textarea 回顶，随后恢复 scrollTop 才不会产生可见闪烁
+  // biome-ignore lint/correctness/useExhaustiveDependencies: textareaRef 是稳定 ref，仅在内容或限高变化时重算
+  useLayoutEffect(() => {
     if (disableAutosize) return;
 
-    if (!textareaRef.current) return;
-    textareaRef.current.style.height = "auto";
-    textareaRef.current.style.height =
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const scrollTop = textarea.scrollTop;
+    textarea.style.height = "auto";
+    textarea.style.height =
       typeof maxHeight === "number"
-        ? `${Math.min(textareaRef.current.scrollHeight, maxHeight)}px`
-        : `min(${textareaRef.current.scrollHeight}px, ${maxHeight})`;
+        ? `${Math.min(textarea.scrollHeight, maxHeight)}px`
+        : `min(${textarea.scrollHeight}px, ${maxHeight})`;
+    textarea.scrollTop = scrollTop;
   }, [value, maxHeight, disableAutosize]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

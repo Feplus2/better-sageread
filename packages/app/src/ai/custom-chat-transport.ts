@@ -7,7 +7,7 @@ import {
   formatPositionForPrompt,
   resolveLiveReadingPosition,
 } from "@/services/reading-position/position-service";
-import { buildTimestampLookup, composeDynamicTail, withMessageTimestamps } from "@/services/time-awareness";
+import { composeDynamicTail } from "@/services/time-awareness";
 import { useChatSettingsStore } from "@/store/chat-settings-store";
 import { useProviderStore } from "@/store/provider-store";
 import { resolveRequestTaskWorkspaceRoot } from "@/store/task-workspace-store";
@@ -301,16 +301,10 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
       ignoreIncompleteToolCalls: true,
     });
 
-    // 时间感知（2026-10-20）：历史 user/assistant 消息内容前缀 [YYYY-MM-DD HH:mm]（写死、无相对时间，
-    // 保证同一对话历史逐字节稳定）；只给有 metadata.createdAt 的消息加，缺时间的绝不猜测，
-    // 仅本轮新发的末条 user 消息用发送时刻兜底（下一轮该前缀消失，一次性变化，可接受）。
-    const timestampedMessages = withMessageTimestamps(
-      convertedMessages,
-      buildTimestampLookup(modelInputMessages, convertedMessages, { now: Date.now() }),
-    );
+    // 历史消息保持原文，不注入时间前缀，避免模型把系统元数据误认为自己的输出格式。
     // 前情摘要放在保留段第一条 user 消息前缀（切点），不再拼进 systemPrompt：
     // 摘要变化时只击穿切点之后的前缀缓存，system 与最近对话保持逐字节稳定。
-    const messagesForModel = injectConversationSummary(timestampedMessages, summaryText);
+    const messagesForModel = injectConversationSummary(convertedMessages, summaryText);
 
     // D3 静态优先布局：buildPrompt（基词+静态段+技能+metadata，按书稳定）在前，
     // 工作区/记忆段（准静态）居中，每轮可能变化的动态状态殿后；前情摘要走上面的消息切点。

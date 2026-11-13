@@ -145,8 +145,8 @@
 
 `buildPrompt(chatContext)` → 目录牌（目录牌模式才有）→ 工作区段 → memory.md 段 → 【前情摘要】→ 动态尾部（【当前阅读位置】→【当前时间】）。
 
-- 历史消息时间戳 `[YYYY-MM-DD HH:mm]` 在转换后逐条前缀（`custom-chat-transport.ts:230-236`；实现 `services/time-awareness.ts:139-202`）。
-- 目的：除尾部外逐字节稳定，最大化前缀缓存命中（与 `services/time-awareness.ts:1-16` 的设计声明一致）。
+- 历史消息保持转换后的原文，不再注入 `[YYYY-MM-DD HH:mm]` 时间前缀，避免模型把系统元数据模仿为自己的输出格式。
+- 当前时间仍在每轮请求时生成并置于动态尾部；消息的 `createdAt` 元数据继续持久化，但不拼进模型正文（`services/time-awareness.ts`）。
 
 ### 3.2 分层【事实】
 
@@ -167,7 +167,7 @@
 | paper | 论文元数据（标题/作者/出处/DOI/关键词/**摘要全文**）——直接注入，摘要未截断 | `paper-prompt.ts:95-109,115-141` |
 | paper | 【当前阅读位置】动态尾部：小节名 + paper.md 字符坐标 + 估算 chunk 区间 + 全文进度；正文不注入 | `custom-chat-transport.ts:69-74`；`position-service.ts:97-113` |
 | central | 无文档上下文；仅风格/策略/技能/主题 | `central-prompt.ts:79-110` |
-| 三 scope | 当前时间（system 最尾部）、历史消息时间前缀、前情摘要（≤2000 字符目标/4000 硬截）、目录牌（条件） | transport :240-254；summary-service:24,146-183 |
+| 三 scope | 当前时间（system 最尾部）、前情摘要（≤2000 字符目标/4000 硬截）、目录牌（条件）；历史消息不注入时间前缀 | transport :240-254；summary-service:24,146-183 |
 | 三 scope | **选中文本不注入 system**：走 user 消息的 quote part（`processQuoteMessages` 把 quote 与正文按原顺序拼为文本，`message-processor.ts:47-72`） | 引用/图片/文件占位符在输入区按位置展开，`use-chat-state.ts:874-957` |
 
 ### 3.4 token 预算与瘦身【事实】
