@@ -37,6 +37,7 @@ const expression = `
   const origin = location.origin;
   const m = await import(origin + "/src/ai/providers/vision-map.ts?smoke=" + Date.now());
   const v = m.modelSupportsVision;
+  const bundled = (await import(origin + "/src/ai/providers/maps/vision-map.json")).default.models;
 
   // ---- 误拦修复：Kimi 现役全系多模态（原全线默认 false） ----
   check("moonshot kimi-k3 放行", v("moonshot", "kimi-k3") === true, "");
@@ -146,6 +147,24 @@ const expression = `
 
   check("腾讯 Hy4 正式版视觉放行", v("tencent", "hy4") === true, "https://cloud.tencent.com/document/product/1823/132252");
   check("腾讯 Hy4 preview 原有纯文本映射保留", v("tencent", "hy4-preview") === false, "https://cloud.tencent.com/document/product/1823/132252");
+
+  // ---- 2026-11-28 批次：官方模型页核实；true 行必须显式收录，不能只吃未知默认放行 ----
+  check("openai gpt-6.2-astra 收录并放行", bundled["gpt-6.2-astra"] === true && v("openai", "gpt-6.2-astra") === true, "https://developers.openai.com/api/docs/models/gpt-6.2-astra");
+  check("openai gpt-6.2-sol 收录并放行", bundled["gpt-6.2-sol"] === true && v("openai", "gpt-6.2-sol") === true, "https://developers.openai.com/api/docs/models/gpt-6.2-sol");
+  check("openai gpt-6.1-terra 收录并放行", bundled["gpt-6.1-terra"] === true && v("openai", "gpt-6.1-terra") === true, "https://developers.openai.com/api/docs/models/gpt-6.1-terra");
+  check("openrouter gpt-6.2-astra-pro 前缀归一后放行", v("openrouter", "openai/gpt-6.2-astra-pro") === true, "Pro 是 reasoning.mode 别名，不虚构独立官方模型行");
+  check("anthropic claude-fable-5-2 收录并放行", bundled["claude-fable-5-2"] === true && v("anthropic", "claude-fable-5-2") === true, "https://docs.anthropic.com/en/docs/about-claude/models");
+  check("anthropic claude-mythos-5-2 收录并放行", bundled["claude-mythos-5-2"] === true && v("anthropic", "claude-mythos-5-2") === true, "https://docs.anthropic.com/en/docs/about-claude/models/choosing-a-model");
+  check("google gemini-4-carbon 收录并放行", bundled["gemini-4-carbon"] === true && v("google", "gemini-4-carbon") === true, "https://aistudio.google.com/docs/models");
+  check("google gemini-4-hydrogen 收录并放行", bundled["gemini-4-hydrogen"] === true && v("google", "gemini-4-hydrogen") === true, "https://aistudio.google.com/docs/models");
+  check("google gemini-4-neon 收录并放行", bundled["gemini-4-neon"] === true && v("openrouter", "google/gemini-4-neon") === true, "https://aistudio.google.com/docs/models");
+  check("dashscope qwen4-max 收录并放行", bundled["qwen4-max"] === true && v("dashscope", "qwen4-max") === true, "https://help.aliyun.com/zh/model-studio/qwen4-max-preview");
+  check("zhipu glm-5.3-flashx 收录并放行", bundled["glm-5.3-flashx"] === true && v("zhipu", "glm-5.3-flashx") === true, "https://docs.z.ai/guides/vlm/glm-5.3-flash");
+  check("zhipu glm-5.3-flashx-legal 收录并放行", bundled["glm-5.3-flashx-legal"] === true && v("zhipu", "glm-5.3-flashx-legal") === true, "https://docs.z.ai/guides/vlm/glm-5.3-flash");
+  check("moonshot kimi-k3.1-pro-highspeed 收录并放行", bundled["kimi-k3.1-pro-highspeed"] === true && v("moonshot", "kimi-k3.1-pro-highspeed") === true, "https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart.md");
+  check("minimax m2.7 收录为纯文本并拦截", bundled["minimax-m2.7"] === false && v("minimax", "MiniMax-M2.7") === false, "https://platform.minimax.io/docs/guides/local-deploy-m2-7");
+  check("腾讯 Hy4 Flash 收录并放行", bundled["hy4-flash"] === true && v("tencent", "hy4-flash") === true, "https://cloud.tencent.com/document/product/1823/132252");
+  check("xiaomi mimo-v2.6-flash-mopd 收录并放行", bundled["mimo-v2.6-flash-mopd"] === true && v("xiaomi", "mimo-v2.6-flash-mopd") === true, "https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-MOPD");
 
   // ---- 自定义/未知端点：默认放行（维持现状原则） ----
   check("custom 自定义端点默认放行", v("custom", "my-model") === true, "");

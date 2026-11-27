@@ -1,5 +1,5 @@
 /**
- * 聊天思考强度映射表 —— 枚举制（2026-08-28 定稿，最近更新 2026-09-22）。
+ * 聊天思考强度映射表 —— 枚举制（2026-08-28 定稿，最近更新 2026-11-28）。
  *
  * 用户可见档位 = 模型原生档位（不再经过 off/low/medium/high 四档映射）：
  * grok-4.6 支持 none/low/medium/high/xhigh → UI 直接呈现这五项；
@@ -219,6 +219,10 @@ export function chatReasoningBodyPatch(
   if (providerId === "deepseek" && level === "medium" && cap?.transport === "effort" && cap.levels.includes("high")) {
     level = "high";
   }
+  if (cap?.transport === "switch" && !cap.alwaysOn) {
+    if (level === "low") level = "off";
+    if (level === "high") level = "on";
+  }
   level = cap ? (clampReasoningLevel(cap.levels, level) as ReasoningLevel) : level;
   // 恒思考型号不接受控制词：off/none 落到最低原生档（Gemini 4 Argon / MiniMax M3.1 Flash 等）
   if (cap?.alwaysOn && (level === "off" || level === "none") && cap.levels.length > 0) {
@@ -260,8 +264,23 @@ export function chatReasoningBodyPatch(
     }
     return null;
   }
-  // Qwen（dashscope）— budget 型：level 是数字字符串（0 = off）
+  // Qwen（dashscope）— Qwen4 用 enable_thinking + reasoning_effort；旧型号保留 budget 滑块
   if (host.includes("dashscope")) {
+    const normalizedModel = id.replace(/^[^/]*\//, "");
+    if (normalizedModel.startsWith("qwen4-") && cap?.transport === "effort") {
+      if (level === "off" || level === "none") {
+        return (body) => {
+          body.enable_thinking = false;
+          Reflect.deleteProperty(body, "reasoning_effort");
+          Reflect.deleteProperty(body, "thinking_budget");
+        };
+      }
+      return (body) => {
+        body.enable_thinking = true;
+        body.reasoning_effort = level === "on" ? "high" : level;
+        Reflect.deleteProperty(body, "thinking_budget");
+      };
+    }
     const budget = Number.parseInt(level, 10);
     if (budget === 0 || level === "off" || level === "none") {
       return (body) => {
@@ -404,7 +423,7 @@ export function chatReasoningBodyPatch(
   return null;
 }
 
-/** OpenAI Responses 的思考参数：Kimi K3/Step/MiniMax M3.1 使用 reasoning.effort，而不是 Chat 的 reasoning_effort。 */
+/** OpenAI Responses 的思考参数：Qwen4/Kimi K3/Step/MiniMax M3.1 使用 reasoning.effort，而不是 Chat 的 reasoning_effort。 */
 export function responsesReasoningBodyPatch(
   _providerId: string,
   _baseUrl: string | undefined,
@@ -414,11 +433,13 @@ export function responsesReasoningBodyPatch(
   if (level === "auto") return null;
   const cap = lookupCap(modelId);
   const normalizedModel = modelId.toLowerCase().replace(/^[^/]*\//, "");
+  const isQwen4 = normalizedModel.startsWith("qwen4-") && cap?.transport === "effort";
   const usesEffort =
-    (normalizedModel.startsWith("kimi-k3") ||
+    isQwen4 ||
+    ((normalizedModel.startsWith("kimi-k3") ||
       normalizedModel.startsWith("step-") ||
       normalizedModel.startsWith("minimax-m3.1")) &&
-    cap?.alwaysOn === true;
+      cap?.alwaysOn === true);
   if (!usesEffort) return null;
   const lv = cap ? clampReasoningLevel(cap.levels, level) : level;
   const effective = cap?.alwaysOn && (lv === "off" || lv === "none") && cap.levels.length > 0 ? cap.levels[0] : lv;
@@ -426,7 +447,11 @@ export function responsesReasoningBodyPatch(
     Reflect.deleteProperty(body, "reasoning_effort");
     Reflect.deleteProperty(body, "thinking");
     Reflect.deleteProperty(body, "output_config");
-    body.reasoning = { effort: effective === "on" ? "high" : effective };
+    if (isQwen4) {
+      Reflect.deleteProperty(body, "enable_thinking");
+      Reflect.deleteProperty(body, "thinking_budget");
+    }
+    body.reasoning = { effort: effective === "on" ? "high" : effective === "off" ? "none" : effective };
   };
 }
 
@@ -436,7 +461,8 @@ export function responsesReasoningBodyPatch(
  * 背景：DeepSeek/Kimi/智谱/MiniMax 的 Anthropic 兼容端点没有 AI SDK 的 providerOptions 通道
  * （factory 走 fetch 包装），所以直接在 JSON 请求体上写 thinking 字段。
  * 实网验证：DeepSeek 支持 disabled / enabled+budget_tokens / adaptive；Kimi K2.x 支持 disabled。
- * Kimi K3/Step/MiniMax M3.1 恒思考，按官方 Messages 契约用 output_config.effort；off/none 夹到最低档。
+ * Qwen4 可关闭思考，并按官方 Messages 契约用 output_config.effort；
+ * Kimi K3/Step/MiniMax M3.1 恒思考，同样用 output_config.effort，off/none 夹到最低档。
  */
 export function anthropicThinkingBodyPatch(
   providerId: string,
@@ -451,11 +477,13 @@ export function anthropicThinkingBodyPatch(
   // （官方兼容表 2026-10-22 核实）。恒思考型号的 off/none 也夹到最低档后走 effort。
   const isDeepSeek = providerId === "deepseek" || /\.deepseek\.com/i.test(baseUrl ?? "");
   const normalizedModel = modelId.toLowerCase().replace(/^[^/]*\//, "");
+  const isQwen4 = normalizedModel.startsWith("qwen4-") && cap?.transport === "effort";
   const usesOutputConfig =
-    (normalizedModel.startsWith("kimi-k3") ||
+    isQwen4 ||
+    ((normalizedModel.startsWith("kimi-k3") ||
       normalizedModel.startsWith("step-") ||
       normalizedModel.startsWith("minimax-m3.1")) &&
-    cap?.alwaysOn === true;
+      cap?.alwaysOn === true);
 
   // 可关闭的型号：off/none 直接关思考（已实网验证 DeepSeek/Kimi）
   if ((lv === "off" || lv === "none") && !cap?.alwaysOn) {
@@ -535,9 +563,14 @@ const LEVEL_RANK: Record<string, number> = { off: 0, none: 0, low: 1, medium: 2,
 
 /** 存量档位钳制（2026-08-30 审计 P2-5）：persist/历史值不在型号原生 levels 内时，钳到
  * 「不超过原档的最高可用档，没有更低则取最低档」——防换型号后 UI 显示无效档并直接下发 400。
- * 控制词（off/none/on/auto）与数字串（budget 滑块）原样放行；levels 为空（switch 型）原样放行。 */
+ * 控制词（off/none/on/auto）与数字串（budget 滑块）原样放行；levels 为空（恒思考 switch）原样放行。
+ * 可关闭 switch 用 off/on 归一旧枚举：low→off、high→on（Hy4 从 effort 改 switch 的升级兼容）。 */
 export function clampReasoningLevel(levels: readonly string[], level: string): string {
   if (levels.length === 0 || levels.includes(level)) return level;
+  if (levels.length === 2 && levels[0] === "off" && levels[1] === "on") {
+    if (level === "low") return "off";
+    if (level === "high") return "on";
+  }
   if (level === "off" || level === "none" || level === "on" || level === "auto") return level;
   const rank = LEVEL_RANK[level];
   if (rank === undefined) return level;

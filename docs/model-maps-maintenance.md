@@ -99,8 +99,8 @@
   `test-kimi-k31-fetch.mjs` 31/31（缺失字段的非流式/流式/中继边界）通过。后续官方 Responses
   已实测：HTTP 200、正文 1,482 字节、回复“Responses 协议可用。”；应用内文本、工具历史与 PNG 也通过。
   CherryIN 本轮无可用密钥，未发送请求，不能据此判断渠道结果。
-  目录同时出现 highspeed：K3 系列 1M 上下文已核实，但其视觉/推理参数未独立核实。
-  现有 longest-prefix 会让它继承 Pro 的档位与协议补丁；未单列入表或实测，后续复核。
+  目录同时出现 highspeed：2026-11-28 已由官方 K3.1 Pro 指南与视觉文档复核，视觉表已单列；
+  思考侧继续由 longest-prefix 继承 Pro 的 low/high/max 与协议补丁，不重复新增思考行。
 
 - 2026-10-20 批次核实结论（均已入表，site/maps + 打包副本 + BC 视觉移植三处同步，maps-sync-check 绿）：
   - **Gemini 4 Argon（`gemini-4-argon`）已入表**：Google 官方发布页（blog.google）/Gemini API
@@ -160,3 +160,43 @@
   授权 Key 实测：目录 HTTP 200、125 个型号，文本 `42`、流式只读工具、历史回放与数字图片 `7391` 均成功。
   真实目录 Hy4 的 `contextWindow=1024000`、`maxOutputTokens=64000`，静态预算采用该保守实测值，不按二进制展开。
   本次明确不进入 Books Converter 下一轮、不部署远程表；`SAGEREAD_ONLY=1 node scripts/maps-sync-check.mjs` 仅核对 SageRead 两处镜像，不能把另一项目的移植标为完成。下一轮 BC 开发仍需同步该行。
+
+
+- **2026-11-28：0.5.1 桌面端模型表批次**（只改 SageRead 两处镜像；不改移动端、不移植 Books_Converter、不部署远程表）：
+  - **OpenAI**：官方 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)、
+    [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)、
+    [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) 与
+    [部署清单](https://developers.openai.com/api/docs/guides/deployment-checklist) 核实图像输入及档位。
+    6.2 两者恒思考 low/medium/high/xhigh/max（拒绝 none）；Terra 为 none/low/medium/high/xhigh/max。
+    中继目录里的 `gpt-6.2-*-pro` 是 `reasoning.mode=pro` 的呈现别名，OpenAI 无对应独立模型页；
+    不虚构独立官方行，运行时由基名/未知默认正确处理。
+  - **Anthropic**：官方 [模型总览](https://docs.anthropic.com/en/docs/about-claude/models) 与
+    [选型指南](https://docs.anthropic.com/en/docs/about-claude/models/choosing-a-model) 核实
+    `claude-fable-5-2`、`claude-mythos-5-2` 均支持图像输入；仅入视觉表，沿用 Anthropic 不加思考行的现行口径。
+  - **Google**：官方 [模型目录](https://aistudio.google.com/docs/models)、
+    [Hydrogen 发布页](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-hydrogen/) 与
+    [Neon 发布页](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/) 核实
+    Carbon/Hydrogen/Neon 的文本、图像等输入。Carbon 恒思考 low/medium/high；Hydrogen/Neon 另有 xhigh。
+  - **Qwen**：官方 [Qwen4-Max 型号页](https://help.aliyun.com/zh/model-studio/qwen4-max-preview)、
+    [深度思考](https://help.aliyun.com/zh/model-studio/deep-thinking)、
+    [Responses 示例](https://help.aliyun.com/zh/model-studio/explicit-cache-qwen4) 与
+    [Anthropic Messages](https://help.aliyun.com/zh/model-studio/anthropic-api-messages) 核实文本/图像/视频输入、
+    可关闭思考及 low/high/xhigh。Chat 用 `enable_thinking` + `reasoning_effort`，Responses 用
+    `reasoning:{effort}`（off→none），Messages 用 `thinking:{type}` / `output_config:{effort}`；
+    分派代码随 0.5.1 桌面包发布，不能只靠远程 JSON 热更新。
+  - **GLM / Kimi**：Z.AI 官方 [GLM-5.3-Flash/FlashX](https://docs.z.ai/guides/vlm/glm-5.3-flash)
+    核实 `glm-5.3-flashx`、`glm-5.3-flashx-legal` 的图像输入与恒思考；Kimi 官方
+    [K3.1 Pro 指南](https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart.md) 核实 Highspeed 视觉与
+    low/high/max。三者思考侧均复用现有 longest-prefix，不新增重复行。
+  - **腾讯**：官方 [混元调用指南](https://cloud.tencent.com/document/product/1823/132252) 核实
+    Hy4 Flash 图像输入；[深度思考](https://cloud.tencent.com/document/product/1823/131208) 2026-11-16 新版明确
+    Hy4 Flash/Hy4/Hy4 preview 均可通过 `thinking:{type:enabled|disabled}` 开关思考。
+    本批据此纠正 0.5.0 旧的 alwaysOn + low/high 映射，三行及 `hunyuan-hy4-preview` 别名统一为 switch/off/on；
+    旧版持久化的 low/high 在 UI 与请求侧分别归一为 off/on，恒思考 switch 与其他 effort/budget 行不变。
+  - **MiniMax / Xiaomi**：MiniMax 官方 [M2.7 部署页](https://platform.minimax.io/docs/guides/local-deploy-m2-7)
+    明确 M2.7 为文本输入输出、原生多模态应改用 M3，因此 `minimax-m2.7:false`；M2.7-highspeed 未独立核实，未加行。
+    小米官方 [MiMo-V2.6-Flash-MOPD 模型卡](https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-MOPD)
+    核实 Text/Image/Video/Audio 输入，视觉表新增放行；思考参数未独立复核，沿用现有 Flash 前缀，不新增行。
+  - Muse Ember、Ernie 5.5 Flash Preview 等仅由中继目录发现、本轮未取得足够官方能力依据的型号未收录。
+    未收录视觉型号仍默认放行（用户自添加新模型不会被应用层拦截），但最终成功取决于模型、端点与协议；
+    未收录思考型号仍为 auto 且不下发参数。验收使用 `SAGEREAD_ONLY=1 node scripts/maps-sync-check.mjs`。

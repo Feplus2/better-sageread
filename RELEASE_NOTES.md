@@ -1,3 +1,38 @@
+# Better SageRead v0.5.1 — 新模型与视觉/思考映射更新
+
+这次小更新同步近期主流模型，并修正新型号的图片输入与思考档位映射。桌面端模型表随安装包更新，不自动切换你正在使用的模型；移动端继续独立施工，本版不包含移动端产物。
+
+## 下载（Windows x64）
+
+- 国内用户（推荐高速）：`Better.SageRead_0.5.1_x64-setup.exe`（NSIS 安装包）
+- 备选：`Better.SageRead_0.5.1_x64_en-US.msi`
+- 已装旧版：「设置 → 检查更新」直接升级（CDN 优先、GitHub 兜底）
+
+## 新收录模型
+
+- **OpenAI**：新增 GPT-6.2 Astra / Sol 与 GPT-6.1 Terra 的图像输入。6.2 两者支持 low / medium / high / xhigh / max，不能关闭思考；Terra 额外支持 none。
+- **Claude**：新增 Claude Fable 5.2 与 Claude Mythos 5.2 的图像输入。
+- **Gemini**：新增 Gemini 4 Carbon / Hydrogen / Neon 的多模态输入。Carbon 支持 low / medium / high，Hydrogen 与 Neon 另有 xhigh。
+- **Qwen**：新增 Qwen4-Max 的图像理解与 off / low / high / xhigh 思考映射，Chat Completions、Responses 和 Anthropic Messages 三种协议均按各自参数格式下发。
+- **更多模型**：补充 GLM-5.3-FlashX / FlashX-Legal、Kimi K3.1 Pro Highspeed、腾讯 Hy4 Flash、MiMo-V2.6-Flash-MOPD 的图像输入；GLM 与 Kimi 高速版沿用已验证的同族思考档位。
+- OpenRouter 等中继目录中的 GPT-6.2 Pro 名称属于 `reasoning.mode=pro` 的呈现形式，不冒充 OpenAI 独立型号；基名与未知型号回退会继续处理。
+
+## 修正与兼容性
+
+- **腾讯 Hy4 思考开关纠正**：按新版官方文档，在 TokenHub OpenAI Chat 下将 Hy4、Hy4 Flash 与 Hy4 Preview 从旧的“恒思考 low / high”修正为可开关的 off / on，不再错误钳制到 low；旧版保存的 low / high 会分别归一为 off / on。
+- **MiniMax M2.7 明确为纯文本**：不再把图片发给不支持图像输入的 M2.7，避免一次可预见的 API 报错；需要原生多模态时请改用 M3 等已收录视觉模型。
+- **自定义新模型仍可尝试看图**：未收录型号默认允许图片输入，不会因为不在表内就被应用拦截。最终能否识别仍取决于模型本身、服务端点、账号权限与所选协议；纯文本模型可能返回 API 错误。
+- 未收录型号的思考设置仍为 auto，不额外下发思考参数。模型表里的视频、音频能力也不代表本应用已新增对应输入验收。
+
+## 升级说明与验证边界
+
+- 无需迁移书籍、论文、笔记或对话，当前模型与提供商选择保持不变。
+- 本次只更新桌面安装包内的模型表与分派代码，不单独部署远程模型表。Qwen4-Max 的三协议分派需要升级到本版，旧客户端仅拉取 JSON 不会获得这部分代码。
+- 新型号均按官方文档核实；本版未逐一实网调用所有厂商，实际可用性以你的账号权限、端点与协议支持为准。
+- Windows x64：本版正常发布（NSIS + MSI + 自动更新签名）。macOS / Linux 继续暂停；移动端不包含 APK 或移动端验收结论。
+
+---
+
 # Better SageRead v0.5.0 — Agent 阅读、文件工作区与模型协议大更新
 
 这一版把 Agent 的找资料、读原文、看图和文件操作连成了一条完整链路，同时重做模型协议与端点配置，并修复一大批旧对话、权限和流式体验问题。移动端继续独立施工，本版不包含移动端产物。
