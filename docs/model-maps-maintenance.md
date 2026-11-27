@@ -183,6 +183,7 @@
     [Anthropic Messages](https://help.aliyun.com/zh/model-studio/anthropic-api-messages) 核实文本/图像/视频输入、
     可关闭思考及 low/high/xhigh。Chat 用 `enable_thinking` + `reasoning_effort`，Responses 用
     `reasoning:{effort}`（off→none），Messages 用 `thinking:{type}` / `output_config:{effort}`；
+    OpenRouter 的 off 用 `reasoning:{enabled:false}`、on 映射 high，辅助任务复用同一分派。
     分派代码随 0.5.1 桌面包发布，不能只靠远程 JSON 热更新。
   - **GLM / Kimi**：Z.AI 官方 [GLM-5.3-Flash/FlashX](https://docs.z.ai/guides/vlm/glm-5.3-flash)
     核实 `glm-5.3-flashx`、`glm-5.3-flashx-legal` 的图像输入与恒思考；Kimi 官方
@@ -192,7 +193,7 @@
     Hy4 Flash 图像输入；[深度思考](https://cloud.tencent.com/document/product/1823/131208) 2026-11-16 新版明确
     Hy4 Flash/Hy4/Hy4 preview 均可通过 `thinking:{type:enabled|disabled}` 开关思考。
     本批据此纠正 0.5.0 旧的 alwaysOn + low/high 映射，三行及 `hunyuan-hy4-preview` 别名统一为 switch/off/on；
-    旧版持久化的 low/high 在 UI 与请求侧分别归一为 off/on，恒思考 switch 与其他 effort/budget 行不变。
+    旧版持久化的 low/high 在 UI、Chat 与 OpenRouter providerOptions 均归一为 off/on，恒思考 switch 与其他 effort/budget 行不变。
   - **MiniMax / Xiaomi**：MiniMax 官方 [M2.7 部署页](https://platform.minimax.io/docs/guides/local-deploy-m2-7)
     明确 M2.7 为文本输入输出、原生多模态应改用 M3，因此 `minimax-m2.7:false`；M2.7-highspeed 未独立核实，未加行。
     小米官方 [MiMo-V2.6-Flash-MOPD 模型卡](https://huggingface.co/XiaomiMiMo/MiMo-V2.6-Flash-MOPD)

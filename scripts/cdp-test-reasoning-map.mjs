@@ -36,6 +36,7 @@ const expression = `
   const gap = (name, holds, source) => gaps.push({ name, holds: !!holds, source });
   const origin = location.origin;
   const m = await import(origin + "/src/ai/providers/reasoning-map.ts?smoke=" + Date.now());
+  const factory = await import(origin + "/src/ai/providers/factory.ts?smoke=" + Date.now());
   const po = m.chatReasoningProviderOptions;
   const bp = m.chatReasoningBodyPatch;
   const applyPatch = (p) => { const body = {}; if (p) p(body); return body; };
@@ -129,6 +130,10 @@ const expression = `
   check("Qwen4 Responses xhigh→reasoning.effort xhigh", applyPatch(m.responsesReasoningBodyPatch("dashscope", "https://dashscope.aliyuncs.com", "qwen4-max", "xhigh")).reasoning?.effort === "xhigh", "https://help.aliyun.com/zh/model-studio/qwen4-max-preview");
   check("Qwen4 Messages off→thinking.disabled", applyPatch(m.anthropicThinkingBodyPatch("dashscope", "https://dashscope.aliyuncs.com", "qwen4-max", "off")).thinking?.type === "disabled", "https://help.aliyun.com/zh/model-studio/anthropic-api-messages");
   check("Qwen4 Messages xhigh→output_config.effort xhigh", applyPatch(m.anthropicThinkingBodyPatch("dashscope", "https://dashscope.aliyuncs.com", "qwen4-max", "xhigh")).output_config?.effort === "xhigh" && !applyPatch(m.anthropicThinkingBodyPatch("dashscope", "https://dashscope.aliyuncs.com", "qwen4-max", "xhigh")).thinking, "https://help.aliyun.com/zh/model-studio/anthropic-api-messages");
+  check("Qwen4 OpenRouter off→reasoning.enabled false 而非 effort low", po("openrouter", "qwen/qwen4-max", "off")?.openrouter?.reasoning?.enabled === false && po("openrouter", "qwen/qwen4-max", "off")?.openrouter?.reasoning?.effort === undefined, "OpenRouter 作者前缀与关闭映射");
+  check("Qwen4 OpenRouter on→effort high", po("openrouter", "qwen/qwen4-max", "on")?.openrouter?.reasoning?.effort === "high", "OpenRouter 不接受 effort:on");
+  check("Qwen4 OpenRouter 日期快照 off→enabled false", po("openrouter", "qwen/qwen4-max-2026-11-16", "off")?.openrouter?.reasoning?.enabled === false, "OpenRouter 日期快照归一");
+  check("Qwen4 辅助任务 OpenRouter off→enabled false", factory.utilityTaskProviderOptions("openrouter", "qwen/qwen4-max")?.openrouter?.reasoning?.enabled === false, "标题/标签/摘要共用关闭映射");
   check("GLM-5.3-FlashX 继承 low/high/max", JSON.stringify(m.getReasoningOptions("glm-5.3-flashx")) === JSON.stringify(["low", "high", "max"]), "https://docs.z.ai/guides/vlm/glm-5.3-flash");
   check("GLM-5.3-FlashX-Legal 继承 low/high/max", JSON.stringify(m.getReasoningOptions("glm-5.3-flashx-legal")) === JSON.stringify(["low", "high", "max"]), "https://docs.z.ai/guides/vlm/glm-5.3-flash");
   check("Kimi K3.1 Pro Highspeed 继承 low/high/max", JSON.stringify(m.getReasoningOptions("kimi-k3.1-pro-highspeed")) === JSON.stringify(["low", "high", "max"]), "https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart.md");
@@ -138,6 +143,8 @@ const expression = `
   check("腾讯 Hy4 preview 两个别名同步为 off/on", JSON.stringify(m.getReasoningOptions("hy4-preview")) === JSON.stringify(["off", "on"]) && JSON.stringify(m.getReasoningOptions("hunyuan-hy4-preview")) === JSON.stringify(["off", "on"]), "https://cloud.tencent.com/document/product/1823/131208");
   check("可关闭 switch 的旧 low/high 显示归一为 off/on", m.clampReasoningLevel(["off", "on"], "low") === "off" && m.clampReasoningLevel(["off", "on"], "high") === "on", "0.5.0 Hy4 持久化档位升级兼容");
   check("腾讯 Hy4 旧 low/high 请求归一为 disabled/enabled", applyPatch(bp("tencent", "https://tokenhub.tencentmaas.com/v1", "hy4", "low")).thinking?.type === "disabled" && applyPatch(bp("tencent", "https://tokenhub.tencentmaas.com/v1", "hy4", "high")).thinking?.type === "enabled", "0.5.0 Hy4 持久化档位升级兼容");
+  check("Hy4 全别名 OpenRouter 旧 low→enabled false", ["tencent/hy4", "tencent/hy4-flash", "tencent/hy4-preview", "tencent/hunyuan-hy4-preview"].every((id) => po("openrouter", id, "low")?.openrouter?.reasoning?.enabled === false), "UI 与 OpenRouter 请求共用 low→off");
+  check("Hy4 全别名 OpenRouter 旧 high→enabled true", ["tencent/hy4", "tencent/hy4-flash", "tencent/hy4-preview", "tencent/hunyuan-hy4-preview"].every((id) => po("openrouter", id, "high")?.openrouter?.reasoning?.enabled === true), "UI 与 OpenRouter 请求共用 high→on");
 
   // 旧映射回归必须全部通过，不再用跳过开关掩盖历史缺口。
   check("GPT-5.2 off 应使用 none 地板", po("openai", "gpt-5.2", "off")?.openai?.reasoningEffort === "none", "https://developers.openai.com/api/docs/models/gpt-5.2");

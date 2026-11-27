@@ -124,7 +124,10 @@ export function chatReasoningProviderOptions(
   const cap = lookupCap(id);
   if (!cap || (cap.transport === "effort" && cap.levels.length === 0)) return undefined;
   // 存量档位钳制（审计 P2-5）：persist 值不在型号原生档位内时钳到最近合法档，防直接下发 400
-  const lv = clampReasoningLevel(cap.levels, level);
+  const lv =
+    cap.transport === "switch" && !cap.alwaysOn
+      ? clampReasoningLevel(["off", "on"], level)
+      : clampReasoningLevel(cap.levels, level);
   const disabling = lv === "off" || lv === "none";
   const effectiveLevel =
     cap.transport === "effort" && disabling && providerId !== "openrouter"
@@ -169,8 +172,10 @@ export function chatReasoningProviderOptions(
       // 按 transport 分派（审计 P2-4：此前一律 effort 直传，switch 的 "on" 与 budget 的
       // 数字串会被当成 effort 非法值下发）
       if (cap.transport === "effort") {
-        const effort =
-          effectiveLevel === "off" ? "low" : effectiveLevel === "on" && cap.alwaysOn ? "high" : effectiveLevel;
+        if (disabling && cap.offParam === "enable_thinking:false") {
+          return { openrouter: { reasoning: { enabled: false } } };
+        }
+        const effort = effectiveLevel === "off" ? "low" : effectiveLevel === "on" ? "high" : effectiveLevel;
         return { openrouter: { reasoning: { effort } } };
       }
       if (cap.transport === "switch") {
@@ -331,7 +336,7 @@ export function chatReasoningBodyPatch(
   if (host.includes("tencentmaas")) {
     if (!cap) return null;
     if (cap.alwaysOn) {
-      // Hy4 preview：思考不可关，reasoning_effort 直传（low/high）
+      // alwaysOn 的混元型号：reasoning_effort 直传；当前 Hy4 系为下方可关闭 switch
       return (body) => {
         body.reasoning_effort = level;
       };

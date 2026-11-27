@@ -20,6 +20,7 @@ import {
   anthropicThinkingBodyPatch,
   auxThinkingLevel,
   chatReasoningBodyPatch,
+  chatReasoningProviderOptions,
   lookupCap,
   responsesReasoningBodyPatch,
 } from "./reasoning-map";
@@ -87,7 +88,7 @@ function thinkingOffPatch(
       body.thinking = { type: "disabled" };
     };
   }
-  // 腾讯 TokenHub 混元（tokenhub.tencentmaas.com）：hy4 系思考不可关 → 降最低档；hy3 等可关
+  // 腾讯 TokenHub 混元（tokenhub.tencentmaas.com）：hy4 系可关 → disabled；其他恒思考型号 → 降最低档
   if (host.includes("tencentmaas")) {
     const cap = lookupCap(id);
     if (cap?.alwaysOn) {
@@ -556,6 +557,10 @@ export function utilityTaskProviderOptions(
       return lowEffort ? { google: { thinkingConfig: { thinkingLevel: lowEffort } } } : undefined;
     }
     case "openrouter":
+      // 表内 effort/switch 与聊天主路径共用关闭和档位映射；表外及 budget 保留原口径
+      if (cap?.transport === "effort" || cap?.transport === "switch") {
+        return chatReasoningProviderOptions("openrouter", modelId, lowEffort ?? "low");
+      }
       // OpenRouter 对不支持推理的模型自动忽略 reasoning 参数，表外也安全下发
       return { openrouter: { reasoning: { effort: lowEffort ?? "low" } } };
     case "grok":
