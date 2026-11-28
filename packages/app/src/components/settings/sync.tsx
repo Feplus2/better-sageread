@@ -439,8 +439,8 @@ export default function SyncSettings() {
 
   return (
     <div className="space-y-4 p-4 pt-3">
+      <h2 className="mb-4 font-semibold text-lg dark:text-neutral-100">WebDAV 配置</h2>
       <div className="rounded-lg bg-muted/80 p-4">
-        <h2 className="text mb-4 dark:text-neutral-200">WebDAV 配置</h2>
         <div className="space-y-3">
           <div>
             <span className="text-neutral-600 text-xs dark:text-neutral-400">服务器地址</span>

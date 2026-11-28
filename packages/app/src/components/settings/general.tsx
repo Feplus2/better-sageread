@@ -143,9 +143,8 @@ export default function GeneralSettings() {
 
   return (
     <div className="space-y-8 p-4 pt-3">
+      <h2 className="mb-4 font-semibold text-lg dark:text-neutral-100">关于</h2>
       <section className="rounded-lg bg-muted/80 p-4">
-        <h2 className="text mb-4 dark:text-neutral-200">关于</h2>
-
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <span className="text dark:text-neutral-200">应用版本</span>

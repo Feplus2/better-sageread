@@ -80,9 +80,8 @@ export default function FontManager() {
 
   return (
     <div className="space-y-6 p-4 pt-3">
+      <h2 className="mb-4 font-semibold text-lg dark:text-neutral-100">字体管理</h2>
       <section className="rounded-lg bg-muted/80 p-4 pt-3">
-        <h2 className="text mb-4 dark:text-neutral-200">字体管理</h2>
-
         <div
           className={clsx(
             "mb-4 flex flex-col items-center justify-center rounded-lg border-2 border-dashed p-8 transition-colors",

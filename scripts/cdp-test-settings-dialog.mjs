@@ -60,6 +60,30 @@ const expression = `
   const text = document.querySelector('[role="dialog"]')?.innerText ?? "";
   check("设置导航不包含语音模型", !text.includes("语音模型"), text.includes("语音模型") ? "仍显示语音模型" : "已隐藏");
   check("其他设置导航保留", text.includes("常规") && text.includes("网络搜索") && text.includes("数据同步"), text.slice(0, 500));
+
+  const pages = [
+    ["常规", "关于"],
+    ["字体管理", "字体管理"],
+    ["向量模型", "向量模型"],
+    ["数据同步", "WebDAV 配置"],
+    ["科研搜索", "科研搜索"],
+    ["网络搜索", "网络搜索"],
+    ["Agent", "Agent"],
+  ];
+  for (const [label, title] of pages) {
+    const nav = [...document.querySelectorAll('[role="dialog"] button')].find((button) => button.textContent.trim() === label);
+    if (!nav) {
+      check(label + "标题可进入", false, "找不到导航项");
+      continue;
+    }
+    nav.click();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    const h2 = [...document.querySelectorAll('[role="dialog"] h2')].find((item) => item.textContent.trim() === title);
+    const style = h2 ? getComputedStyle(h2) : null;
+    check(title + "标题框外独立一行且 18px/600 统一",
+      !!h2 && !h2.parentElement.classList.contains("rounded-lg") && style.fontWeight === "600" && style.fontSize === "18px",
+      h2 ? "card=" + h2.parentElement.classList.contains("rounded-lg") + " weight=" + style.fontWeight + " size=" + style.fontSize : "未找到 h2");
+  }
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   return { checks };
 })()

@@ -18,7 +18,7 @@ export default function SciverseSettings() {
   return (
     <div className="space-y-6 p-4">
       <div>
-        <h2 className="font-medium text-lg dark:text-neutral-100">科研搜索</h2>
+        <h2 className="font-semibold text-lg dark:text-neutral-100">科研搜索</h2>
         <p className="mt-1 text-neutral-500 text-sm dark:text-neutral-400">
           配置 Sciverse 学术证据检索（OpenDataLab 科学证据数据层）。与「网络搜索」是叠加关系： 学术/科研类问题 Agent
           会优先用科研搜索直接拿论文原文证据，通用网页与资讯仍走网络搜索。

@@ -89,7 +89,7 @@ export default function AgentSettings() {
   return (
     <div className="space-y-6 p-4">
       <div>
-        <h2 className="font-medium text-lg dark:text-neutral-100">Agent</h2>
+        <h2 className="font-semibold text-lg dark:text-neutral-100">Agent</h2>
         <p className="mt-1 text-neutral-500 text-sm dark:text-neutral-400">
           三个助手（全局/阅读/论文）的写文件 /
           执行命令能力与安全策略。界内界外的路径判定在原生侧强制（含符号链接解析），不依赖模型自觉。

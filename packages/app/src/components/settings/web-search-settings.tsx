@@ -114,7 +114,7 @@ export default function WebSearchSettings() {
   return (
     <div className="space-y-6 p-4">
       <div>
-        <h2 className="font-medium text-lg dark:text-neutral-100">网络搜索</h2>
+        <h2 className="font-semibold text-lg dark:text-neutral-100">网络搜索</h2>
         <p className="mt-1 text-neutral-500 text-sm dark:text-neutral-400">
           配置 AI 对话的联网搜索能力。填写 API Key 并启用后，即可在聊天输入框旁的搜索选择器中使用。
         </p>

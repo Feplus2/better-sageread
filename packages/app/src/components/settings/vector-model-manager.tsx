@@ -744,7 +744,7 @@ export default function VectorModelManager() {
       {/* 页头：标题 + 说明 + 全局动作（与模型提供商页同口径） */}
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h2>向量模型</h2>
+          <h2 className="font-semibold text-lg dark:text-neutral-100">向量模型</h2>
           <p className="mt-1.5 max-w-3xl text-neutral-500 text-xs leading-relaxed dark:text-neutral-400">
             把文字变成向量，支撑语义检索：聊书问答、论文检索、翻译句对齐都依赖它。同时只能启用一个模型，切换后需要重建已有索引。
           </p>
