@@ -186,8 +186,8 @@ export default function GeneralSettings() {
         </div>
       </section>
 
+      <h2 className="mb-4 font-semibold text-lg dark:text-neutral-100">外观</h2>
       <section className="rounded-lg bg-muted/80 p-4">
-        <h2 className="text mb-4 dark:text-neutral-200">外观</h2>
         <div className="space-y-4">
           <div className="flex items-start justify-between">
             <div>
@@ -351,9 +351,8 @@ export default function GeneralSettings() {
         </div>
       </section>
 
+      <h2 className="mb-4 font-semibold text-lg dark:text-neutral-100">数据文件夹</h2>
       <section className="rounded-lg bg-muted/80 p-4">
-        <h2 className="text mb-4 dark:text-neutral-200">数据文件夹</h2>
-
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex-1">
