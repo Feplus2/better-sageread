@@ -90,7 +90,7 @@ https://github.com/Feplus2/better-sageread/releases
 
 ## 📦 下载说明
 
-- **Windows**: `Better SageRead_x.x.x_x64-setup.exe`（NSIS，推荐）或 `Better SageRead_x.x.x_x64_en-US.msi`
+- **Windows**: `Better.SageRead_x.x.x_x64-setup.exe`（NSIS，推荐）或 `Better.SageRead_x.x.x_x64_en-US.msi`
 
 > macOS 版暂缓发布（未签名 + 转换器无 mac 构建），恢复时间请关注后续版本。
 

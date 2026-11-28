@@ -4,8 +4,8 @@
 
 ## 下载（Windows x64）
 
-- 国内用户（推荐高速）：`Better SageRead_0.5.1_x64-setup.exe`（NSIS 安装包）
-- 备选：`Better SageRead_0.5.1_x64_en-US.msi`
+- 国内用户（推荐高速）：`Better.SageRead_0.5.1_x64-setup.exe`（NSIS 安装包）
+- 备选：`Better.SageRead_0.5.1_x64_en-US.msi`
 - 已装旧版：「设置 → 检查更新」直接升级（CDN 优先、GitHub 兜底）
 
 ## 新收录模型
