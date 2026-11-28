@@ -53,6 +53,12 @@ export const useAppSettingsStore = create<AppSettingsState>()(
         partialize: (state) => ({
           settings: state.settings,
         }),
+        // 旧版 payload 可能残留 isSettingsDialogOpen:true：恢复时一律收起，防启动即弹层盖住首页
+        merge: (persisted, current) => ({
+          ...current,
+          ...(persisted as Partial<AppSettingsState>),
+          isSettingsDialogOpen: false,
+        }),
       },
     ),
   ),

@@ -154,6 +154,10 @@ const expression = `
   check("Gemini 3 Pro 仅 low/high，旧 medium 应钳到 low", JSON.stringify(m.getReasoningOptions("gemini-3-pro")) === JSON.stringify(["low", "high"]) && po("google", "gemini-3-pro", "medium")?.google?.thinkingConfig?.thinkingLevel === "low", "https://ai-sdk.dev/providers/ai-sdk-providers/google");
   check("legacy grok-4 不应继承新版 effort 或显示思考档位", po("grok", "grok-4", "off") === undefined && po("grok", "grok-4", "high") === undefined && m.getReasoningOptions("grok-4").length === 0, "https://www.promptfoo.dev/docs/providers/xai/");
   check("DeepSeek medium 应进入 high 强度", applyPatch(bp("deepseek", undefined, "deepseek-flash", "medium")).reasoning_effort === "high", "https://api-docs.deepseek.com/guides/thinking_mode/");
+  const reasoningButtons = [...document.querySelectorAll("button")].filter((button) => button.querySelector("svg.lucide-gauge"));
+  check("全局助手与阅读侧边栏档位按钮只显示 level 文本",
+    reasoningButtons.length > 0 && reasoningButtons.every((button) => !button.textContent.trim().startsWith("思考·")),
+    JSON.stringify(reasoningButtons.map((button) => button.textContent.trim())));
   return { checks, gaps };
 })()
 `;

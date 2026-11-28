@@ -49,7 +49,7 @@ export function ReasoningLevelSelector() {
             aria-label="思考强度：自动（模型默认）"
           >
             <Gauge className="size-4" />
-            <span className="text-xs">思考·自动</span>
+            <span className="text-xs">自动</span>
           </button>
         </TooltipTrigger>
         <TooltipContent side="bottom">此模型未收录思考档位信息，使用模型默认行为</TooltipContent>
@@ -72,7 +72,7 @@ export function ReasoningLevelSelector() {
               >
                 <Gauge className="size-4" />
                 <span className="text-xs">
-                  {current === 0 ? "思考·关闭" : `思考·${current}`}
+                  {current === 0 ? "关闭" : `${current}`}
                 </span>
               </button>
             </DropdownMenuTrigger>
@@ -119,7 +119,7 @@ export function ReasoningLevelSelector() {
               className="flex h-8 cursor-pointer items-center gap-1 rounded-full border border-neutral-200 px-2 text-neutral-600 transition-colors hover:bg-accent hover:text-accent-foreground dark:border-neutral-600 dark:text-neutral-300 dark:hover:text-accent-foreground"
             >
               <Gauge className="size-4" />
-              <span className="text-xs">思考·{reasoningLevelLabel(displayLevel)}</span>
+              <span className="text-xs">{reasoningLevelLabel(displayLevel)}</span>
             </button>
           </DropdownMenuTrigger>
         </TooltipTrigger>

@@ -66,7 +66,7 @@ export default function SettingsDialog({ open, onOpenChange }: SettingsDialogPro
     { key: "general", label: "常规" },
     { key: "font-manager", label: "字体管理" },
     { key: "llama", label: "向量模型" },
-    { key: "tts", label: "语音模型" },
+    // 语音功能尚未可用，先隐藏设置入口；保留实现供后续恢复
     { key: "web-search", label: "网络搜索" },
     { key: "sciverse", label: "科研搜索" },
     { key: "agent", label: "Agent" },
