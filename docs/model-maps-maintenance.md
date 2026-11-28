@@ -162,7 +162,7 @@
   本次明确不进入 Books Converter 下一轮、不部署远程表；`SAGEREAD_ONLY=1 node scripts/maps-sync-check.mjs` 仅核对 SageRead 两处镜像，不能把另一项目的移植标为完成。下一轮 BC 开发仍需同步该行。
 
 
-- **2026-11-28：0.5.1 桌面端模型表批次**（只改 SageRead 两处镜像；不改移动端、不移植 Books_Converter、不部署远程表）：
+- **2026-11-28：0.5.1 桌面端模型表批次**（只改 SageRead 两处镜像；不改移动端、不移植 Books_Converter；远程表随 0.5.1 的 `main` 推送部署）：
   - **OpenAI**：官方 [GPT-6.2 Astra](https://developers.openai.com/api/docs/models/gpt-6.2-astra)、
     [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)、
     [GPT-6.1 Terra](https://developers.openai.com/api/docs/models/gpt-6.1-terra) 与

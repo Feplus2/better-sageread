@@ -7,7 +7,7 @@
 ## 前置要求
 
 1. ✅ GitHub Actions 配置完成（`.github/workflows/release.yml`）
-2. ⚠️ GitHub Secrets 已设置 **`TAURI_SIGNING_PRIVATE_KEY`**（必填，内容为本地 `~/.tauri/better-sageread.key` 文件全文）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（可选，生成时未设密码则留空/不设）——**不配则自动更新永远不可用**（updater 验签失败）
+2. ⚠️ GitHub Secrets 已设置 **`TAURI_SIGNING_PRIVATE_KEY`**（必填，内容为本地 `~/.tauri/better-sageread.key` 文件全文）与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`（可选，生成时未设密码则留空/不设）——**不配则自动更新永远不可用**（updater 验签失败）。无密码密钥在本地自动化构建时也应显式执行 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD= pnpm build`（空字符串，不是未设置），否则 Tauri 使用的 minisign 会在打包完成后等待交互输入
 3. ✅ 有仓库的 push 权限
 4. ⚠️ 仓库需为 **public**（否则 Release 资产与 updater 的 `latest.json` 外界无法下载）
 
