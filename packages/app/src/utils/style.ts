@@ -81,11 +81,13 @@ const getColorStyles = (overrideColor: boolean, invertImgColorInDark: boolean, t
         .toRgbString()
     : bg;
   const transparentElements = hasSceneBackground || translucentSolid;
+  const mutedFg = tinycolor.mix(tinycolor(bg).setAlpha(1), tinycolor(fg).setAlpha(1), 70).toHexString();
 
   const colorStyles = `
     html {
       --theme-bg-color: ${solidBg};
       --theme-fg-color: ${fg};
+      --theme-muted-fg-color: ${mutedFg};
       --theme-primary-color: ${primary};
       /* 场景/自定义/半透明背景下不能用 dark color-scheme：WebView2 会把 iframe 画布默认刷成深色（纯黑纸张盖住应用侧背景） */
       color-scheme: ${isDarkMode && !transparentElements ? "dark" : "light"};
@@ -805,7 +807,13 @@ export const transformStylesheet = (vw: number, vh: number, css: string) => {
     .replace(/[\s;]color\s*:\s*black/gi, "color: var(--theme-fg-color)")
     .replace(/[\s;]color\s*:\s*#000000/gi, "color: var(--theme-fg-color)")
     .replace(/[\s;]color\s*:\s*#000/gi, "color: var(--theme-fg-color)")
-    .replace(/[\s;]color\s*:\s*rgb\(0,\s*0,\s*0\)/gi, "color: var(--theme-fg-color)");
+    .replace(/[\s;]color\s*:\s*rgb\(0,\s*0,\s*0\)/gi, "color: var(--theme-fg-color)")
+    .replace(/([\s;]color\s*:\s*)(#[0-9a-f]{3}(?:[0-9a-f]{3})?\b|rgba?\([^)]*\)|[a-z]+)/gi, (match, prefix, value) => {
+      const color = tinycolor(value);
+      return color.isValid() && color.getAlpha() === 1 && color.getBrightness() <= 128 && color.toHsl().s <= 0.15
+        ? `${prefix}var(--theme-muted-fg-color)`
+        : match;
+    });
   return css;
 };
 
@@ -837,6 +845,7 @@ export const applyFixedlayoutStyles = (document: Document, viewSettings: ViewSet
         .setAlpha(themeCode.solidAlpha ?? 0.7)
         .toRgbString()
     : bg;
+  const mutedFg = tinycolor.mix(tinycolor(bg).setAlpha(1), tinycolor(fg).setAlpha(1), 70).toHexString();
 
   const existingStyleId = "fixed-layout-styles";
   let style = document.getElementById(existingStyleId) as HTMLStyleElement;
@@ -849,6 +858,7 @@ export const applyFixedlayoutStyles = (document: Document, viewSettings: ViewSet
     html {
       --theme-bg-color: ${solidBg};
       --theme-fg-color: ${fg};
+      --theme-muted-fg-color: ${mutedFg};
       --theme-primary-color: ${primary};
       color-scheme: ${isDarkMode && !translucentSolid ? "dark" : "light"};
     }
