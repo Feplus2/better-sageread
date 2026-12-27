@@ -39,15 +39,7 @@ export function getConversationSummary(thread: Thread): ConversationSummaryState
 }
 
 async function saveConversationSummary(threadId: string, state: ConversationSummaryState): Promise<void> {
-  const thread = await getThreadById(threadId);
-  let metadata: Record<string, unknown> = {};
-  try {
-    metadata = JSON.parse(thread.metadata);
-  } catch {
-    metadata = {};
-  }
-  metadata[METADATA_KEY] = state;
-  await editThread(threadId, { metadata });
+  await editThread(threadId, { metadataPatch: { [METADATA_KEY]: state } });
 }
 
 /** 提取消息文本：正文 + tool 调用标记（摘要知道调过哪些工具即可，不需完整结果） */
@@ -118,7 +110,8 @@ export async function compressDroppedIntoSummary(params: {
       state &&
       state.coveredCount > 0 &&
       state.coveredCount <= dropped.length &&
-      (!state.lastCoveredMessageId || dropped[state.coveredCount - 1]?.id === state.lastCoveredMessageId);
+      state.lastCoveredMessageId &&
+      dropped[state.coveredCount - 1]?.id === state.lastCoveredMessageId;
 
     const existingText = aligned ? state.text : undefined;
     const newlyDropped = aligned ? dropped.slice(state.coveredCount) : dropped;

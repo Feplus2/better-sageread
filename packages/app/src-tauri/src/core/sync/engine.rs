@@ -1677,6 +1677,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn offline_thread_branches_roundtrip_between_two_devices() {
+        let phone = setup_pool().await;
+        let desktop = setup_pool().await;
+        let phone_path = ["q", "a", "mq", "ma"];
+        let desktop_path = ["q", "a", "dq", "da", "dq2", "da2"];
+        for (db, keys, at) in [
+            (&phone, &phone_path[..], 100),
+            (&desktop, &desktop_path[..], 200),
+        ] {
+            let path: Vec<_> = keys
+                .iter()
+                .enumerate()
+                .map(|(i, key)| {
+                    serde_json::json!({
+                        "id":key, "role":if i % 2 == 0 {"user"} else {"assistant"},
+                        "parts":[{"type":"text", "text":key}],
+                        "metadata":{"parentMessageId":i.checked_sub(1).map(|j| keys[j])}
+                    })
+                })
+                .collect();
+            sqlx::query(
+                "INSERT INTO threads (id, metadata, title, messages, scope, created_at, updated_at)
+                 VALUES ('t', '{}', 'fork', ?, 'global', 1, ?)",
+            )
+            .bind(serde_json::to_string(&path).unwrap())
+            .bind(at)
+            .execute(db)
+            .await
+            .unwrap();
+        }
+        let mobile_pack = changelog::pack_changes(&phone, "phone", "0.0.0", 0)
+            .await
+            .unwrap()
+            .unwrap();
+        let desktop_pack = changelog::pack_changes(&desktop, "desktop", "0.0.0", 0)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut snapshots = Vec::new();
+        for (db, incoming, uploaded) in [
+            (&phone, &desktop_pack, &mobile_pack),
+            (&desktop, &mobile_pack, &desktop_pack),
+        ] {
+            let bytes = incoming.jsonl.as_bytes();
+            assert_eq!(apply_changeset(db, bytes).await.unwrap().thread_ids, ["t"]);
+            assert_eq!(apply_changeset(db, bytes).await.unwrap().count, 0);
+            assert!(!has_unpushed(db, uploaded.seq_to).await.unwrap());
+            let row = sqlx::query("SELECT messages, metadata FROM threads WHERE id = 't'")
+                .fetch_one(db)
+                .await
+                .unwrap();
+            let path: Vec<Value> = serde_json::from_str(row.get("messages")).unwrap();
+            let meta: Value = serde_json::from_str(row.get("metadata")).unwrap();
+            let ids: Vec<_> = path.iter().map(|node| node["id"].as_str().unwrap()).collect();
+            assert_eq!(ids, desktop_path);
+            let hidden = meta["chatBranches"].as_array().unwrap();
+            assert_eq!(hidden.len(), 2);
+            assert_eq!(hidden[0]["id"], "mq");
+            assert_eq!(hidden[0]["metadata"]["parentMessageId"], "a");
+            assert_eq!(hidden[1]["id"], "ma");
+            assert_eq!(hidden[1]["metadata"]["parentMessageId"], "mq");
+            snapshots.push((path, meta));
+        }
+        assert_eq!(snapshots[0], snapshots[1]);
+    }
+
+    #[tokio::test]
     async fn test_thread_merge_apply() {
         let pool = setup_pool().await;
 

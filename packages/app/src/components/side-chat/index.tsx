@@ -124,6 +124,7 @@ function ChatContent({ bookId }: ChatContentProps) {
     registerInputEl,
     handleSubmit,
     handleRetry,
+    branchActions,
     handleNewThread,
     canRetry,
     handleShowThreads,
@@ -308,6 +309,7 @@ function ChatContent({ bookId }: ChatContentProps) {
                 bookId={currentThread?.book_id ?? bookId ?? null}
                 onReasoningTimesUpdate={handleReasoningTimesUpdate}
                 onRetry={handleRetry}
+                branchActions={branchActions}
                 canRetry={canRetry}
                 onAskSelection={handleAskSelection}
                 onViewToolDetail={handleViewToolDetail}

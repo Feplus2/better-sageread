@@ -40,6 +40,8 @@ pub struct EditThreadPayload {
     pub id: String,
     pub title: Option<String>,
     pub metadata: Option<String>,
+    pub metadata_patch: Option<serde_json::Map<String, serde_json::Value>>,
+    pub base_updated_at: Option<i64>,
     pub messages_json: Option<String>,
     pub starred: Option<bool>,
 }

@@ -7,6 +7,13 @@ import { useForceUpdate } from "@/hooks/use-force-update";
 import { useModelSelector } from "@/hooks/use-model-selector";
 import type { ReasoningTimes } from "@/hooks/use-reasoning-timer";
 import { useTextEventHandler } from "@/hooks/use-text-event";
+import {
+  type ChatBranchActions,
+  branchPositions,
+  forkChatBranch,
+  keepOpenBranch,
+  selectChatBranch,
+} from "@/lib/chat-branches";
 import { recordAiUsage } from "@/services/ai-usage-service";
 import { attachmentToAbsPath, saveFileAttachment, saveImageAttachment } from "@/services/attachment-service";
 import {
@@ -25,8 +32,8 @@ import type { ChatReference, FileAttachment, ImageAttachment, MessageMetadata } 
 import type { Thread, ThreadSummary } from "@/types/thread";
 import { useQueryClient } from "@tanstack/react-query";
 import { readTextFile } from "@tauri-apps/plugin-fs";
-import type { UIMessage } from "ai";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type UIMessage, generateId } from "ai";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 
 export interface UseChatStateReturn {
@@ -66,7 +73,8 @@ export interface UseChatStateReturn {
 
   // 消息处理
   handleSubmit: (promptOverride?: string) => Promise<void>;
-  handleRetry: () => Promise<void>;
+  handleRetry: (messageId?: string) => Promise<void>;
+  branchActions: ChatBranchActions;
 
   // 线程管理
   handleNewThread: () => void;
@@ -198,46 +206,9 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
 
   const messagesRef = useRef<UIMessage[]>([]);
   const reasoningTimesRef = useRef<{ [messageId: string]: ReasoningTimes }>({});
-  // 消息时间元数据兜底（UI/导出使用）：本次会话内 user 消息的发送时刻（秒）。
-  // 落库前若 SDK 快照把 handleSubmit 补的 createdAt 丢了，用它补回；历史旧消息不在表内、不追溯。
-  const userSentAtRef = useRef<Map<string, number>>(new Map());
-
-  // H1 断点续传：落库统一走 persistMessagesNow（submit/finish/abort/error 事件触发，无流式周期写）。
-  // 在飞期间到达的请求不再丢弃——只记最新一份，当前写完后补写（尾沿合并），
-  // 保证落盘内容单调变新、不被在飞的旧快照覆盖。
-  const persistingRef = useRef(false);
-  const pendingPersistRef = useRef<{ threadId: string; msgs: UIMessage[] } | null>(null);
-  const persistMessagesNow = useCallback(async (threadId: string, msgs: UIMessage[]) => {
-    if (persistingRef.current) {
-      pendingPersistRef.current = { threadId, msgs };
-      return;
-    }
-    persistingRef.current = true;
-    try {
-      let current: { threadId: string; msgs: UIMessage[] } | null = { threadId, msgs };
-      while (current) {
-        try {
-          // 消息时间元数据兜底：user 消息缺 createdAt 时用本次会话记录的发送时刻补齐（幂等；历史旧消息无记录不补）
-          const msgsWithUserTimes = current.msgs.map((msg) => {
-            if (msg.role !== "user") return msg;
-            const existing = (msg.metadata as MessageMetadata) || {};
-            if (existing.createdAt) return msg;
-            const sentAt = userSentAtRef.current.get(msg.id);
-            if (!sentAt) return msg;
-            return { ...msg, metadata: { ...existing, createdAt: sentAt } as MessageMetadata };
-          });
-          // D6 L1 出生截断：落库内容换预览（内存态保持全量供 UI/当轮使用；当轮在飞链不经过落库）
-          await editThread(current.threadId, { messages: truncateToolResultsForStorage(msgsWithUserTimes) });
-        } catch (error) {
-          console.warn("对话增量落库失败:", error);
-        }
-        current = pendingPersistRef.current;
-        pendingPersistRef.current = null;
-      }
-    } finally {
-      persistingRef.current = false;
-    }
-  }, []);
+  const pendingRegeneration = useRef<{ thread: Thread; messageId: string } | null>(null);
+  const submittingRef = useRef(false);
+  const loadVersion = useRef(0);
 
   // 异步回调（onFinish 等）里要读最新的 currentThread，且来源必须与调用方一致（options 优先）
   const currentThreadRef = useRef(currentThread);
@@ -255,6 +226,39 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       mountedRef.current = false;
     };
   }, []);
+
+  const publishThread = useCallback((thread: Thread | null) => {
+    currentThreadRef.current = thread;
+    if (mountedRef.current) setCurrentThread(thread);
+  }, [setCurrentThread]);
+
+  // 提交、完成、中止、切换才落盘，流式 tick 不序列化。非活动节点也走相同的工具结果瘦身。
+  const persistMessagesNow = useCallback(async (thread: Thread, snapshot = thread.messages) => {
+    try {
+      const saved = await editThread(thread.id, {
+        baseUpdatedAt: thread.updated_at,
+        messages: truncateToolResultsForStorage(snapshot),
+        metadataPatch: thread.inactiveMessages
+          ? { chatBranches: truncateToolResultsForStorage(thread.inactiveMessages), mobileBranches: null }
+          : undefined,
+      });
+      // 返回的版本可能还含有在另一台设备上新增的分支。只更新仍在显示的快照，保留内存中的完整工具结果。
+      if (currentThreadRef.current === thread && mountedRef.current) {
+        const local = new Map(thread.inactiveMessages?.map((node) => [node.id, node]));
+        publishThread({
+          ...thread,
+          updated_at: saved.updated_at,
+          metadata: saved.metadata,
+          inactiveMessages: saved.inactiveMessages?.map((node) => local.get(node.id) ?? node),
+        });
+      }
+      return true;
+    } catch (error) {
+      console.warn("对话增量落库失败:", error);
+      toast.error(thread.inactiveMessages ? "分支保存失败" : "对话保存失败", { description: String(error) });
+      return false;
+    }
+  }, [publishThread]);
 
   const handleReasoningTimesUpdate = (messageId: string, reasoningTimes: ReasoningTimes) => {
     reasoningTimesRef.current[messageId] = reasoningTimes;
@@ -279,6 +283,27 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
         setDisplayError(normalizeChatError(error));
       },
       onFinish: ({ message, messages: finishedMessages, isError, isAbort }: any) => {
+        const pending = pendingRegeneration.current;
+        pendingRegeneration.current = null;
+        if (pending) {
+          // SDK 先截断消息再生成。原路径在成功前留在磁盘，中止、失败或空响应都原样恢复。
+          if (pending.thread.id !== currentThreadRef.current?.id) return;
+          const last: UIMessage | undefined = finishedMessages?.at(-1);
+          const hasContent = last?.parts.some((part) => {
+            if (part.type === "text" || part.type === "reasoning") return !!part.text.trim();
+            return part.type === "file" || part.type === "dynamic-tool" || part.type.startsWith("tool-");
+          });
+          if (
+            isError || isAbort || !hasContent || last?.role !== "assistant" ||
+            last.id !== message?.id || (last.metadata as MessageMetadata | undefined)?.finishReason === "error"
+          ) {
+            streamPhaseRef.current = "settled";
+            messagesRef.current = pending.thread.messages;
+            setMessages(pending.thread.messages);
+            if (!isAbort && !isError) setDisplayError(new Error("没有收到新的回答，已保留原分支"));
+            return;
+          }
+        }
         // H1：abort 也走 onFinish（SDK finally 块，isAbort=true）——只记录相位并早退；
         // 打标/落库统一由 streamPhase effect 延迟 200ms 执行（避开 SDK 50ms 节流丢尾通知与排队 job 冲刷）
         streamPhaseRef.current = isAbort && !isError ? "aborted" : "settled";
@@ -348,6 +373,22 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
         }
 
         const normalizedMessages = Array.isArray(nextMessages) ? [...nextMessages] : [...messagesRef.current];
+        if (pending) {
+          const answer = normalizedMessages.at(-1)!;
+          const path = forkChatBranch(pending.thread, pending.messageId, answer.id, answer);
+          if (!path) {
+            messagesRef.current = pending.thread.messages;
+            setMessages(pending.thread.messages);
+            setDisplayError(new Error("无法创建分支，已保留原对话"));
+            return;
+          }
+          messagesRef.current = path.messages;
+          setMessages(path.messages);
+          const updated = { ...pending.thread, ...path };
+          publishThread(updated);
+          void persistMessagesNow(updated);
+          return;
+        }
         messagesRef.current = normalizedMessages;
         setMessages(normalizedMessages);
 
@@ -355,7 +396,9 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
           // H1：错误中断也落库，保留已产出的思考/正文/工具卡（重进可见中断现场）
           const thread = currentThreadRef.current;
           if (thread?.id) {
-            void persistMessagesNow(thread.id, normalizedMessages);
+            const updated = { ...thread, messages: normalizedMessages };
+            publishThread(updated);
+            void persistMessagesNow(updated);
           }
           return;
         }
@@ -379,7 +422,8 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
               if (!title) return;
               const renamedThread = await editThread(thread.id, { title });
               // 卸载后不回写共享 store（理由见 mountedRef）；改名落库与缓存刷新照常
-              if (mountedRef.current) setCurrentThread(renamedThread);
+              const current = currentThreadRef.current;
+              if (mountedRef.current && current?.id === thread.id) publishThread({ ...current, title: renamedThread.title });
               queryClient.invalidateQueries({ queryKey: ["threads"] });
             })
             .catch((error) => {
@@ -388,12 +432,10 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
             });
         };
 
-        // H1：落库统一走 persistMessagesNow 队列（尾沿合并），与 submit 时刻的落库保序，
-        // 不再另起 editThread 直写通道（旧版双通道并发，旧快照可能覆盖新快照）
         const persistMessages = (thread: Thread) => {
-          void persistMessagesNow(thread.id, normalizedMessages);
-          // 卸载（切页/关 tab）后不回写共享 store——落库照常，UI 侧状态随组件消亡（理由见 mountedRef）
-          if (mountedRef.current) setCurrentThread({ ...thread, messages: normalizedMessages });
+          const updated = { ...thread, messages: normalizedMessages };
+          publishThread(updated);
+          void persistMessagesNow(updated);
           autoNameFirstRound(thread);
         };
 
@@ -464,15 +506,18 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
           },
         ];
         // 仅当 UI 仍停留在该对话时才刷新界面与共享 ref；落库始终按快照线程执行
+        if (currentThreadRef.current?.id === threadSnapshot.id && messagesRef.current !== msgsSnapshot) return;
+        const updated = { ...threadSnapshot, messages: marked };
         if (currentThreadRef.current?.id === threadSnapshot.id) {
+          publishThread(updated);
           messagesRef.current = marked;
           setMessages(marked);
         }
-        void persistMessagesNow(threadSnapshot.id, marked);
+        void persistMessagesNow(updated);
       }, 200);
       return () => window.clearTimeout(timer);
     }
-  }, [status, setMessages, persistMessagesNow]);
+  }, [status, setMessages, persistMessagesNow, publishThread]);
 
   // H1 断点续传（2026-08-09 修正）：仅发送时刻（submitted）落库用户消息。
   // 教训：旧版流式期间每 2s 节流落库，每次都是全量对话 JSON 序列化（跑在 JS 主线程）；
@@ -481,10 +526,10 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
   // assistant 产出改由 finish/abort/error 时刻一次性落库（onFinish + streamPhase effect），
   // 中断现场恢复能力不变；代价仅"流式途中 app 崩溃"丢部分输出（罕见，可接受）
   useEffect(() => {
-    if (status !== "submitted") return;
+    if (status !== "submitted" || pendingRegeneration.current) return;
     const thread = currentThreadRef.current;
     if (!thread?.id || messages.length === 0) return;
-    void persistMessagesNow(thread.id, messages);
+    void persistMessagesNow(thread, messages);
   }, [status, messages, persistMessagesNow]);
 
   useEffect(() => {
@@ -526,7 +571,8 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       // 新实例 messages 恒为 []，不水合会落到"新开对话"页（2026-08-24 消息丢失根修配套）。
       // 仅此首启分支做水合：之后 currentThread 变化（发消息/改名/选线程）走正常事件流，绝不回读覆盖在飞内容
       if (currentThread) {
-        setMessages(currentThread.messages ?? []);
+        messagesRef.current = currentThread.messages ?? [];
+        setMessages(messagesRef.current);
         isInit.current = true;
         forceUpdate();
         return;
@@ -537,8 +583,10 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       const lookupBookId = agentScope === "central" ? undefined : activeBookId;
       try {
         const latestThread = await getLatestThreadBybookId(lookupBookId, threadScope);
+        if (isInit.current || !mountedRef.current || submittingRef.current) return;
         if (latestThread) {
-          setCurrentThread(latestThread);
+          publishThread(latestThread);
+          messagesRef.current = latestThread.messages;
           setMessages(latestThread.messages);
         }
         isInit.current = true;
@@ -905,8 +953,16 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
     [handleAddImageFiles, insertMarkerIntoInput],
   );
 
+  const sendSelection = useCallback((message: Parameters<typeof sendMessage>[0]) => {
+    if (pendingRegeneration.current || submittingRef.current || status === "streaming" || status === "submitted") {
+      toast.info("请先停止生成，再发送新的问题");
+      return;
+    }
+    return sendMessage(message);
+  }, [sendMessage, status]);
+
   useTextEventHandler({
-    sendMessage,
+    sendMessage: sendSelection,
     activeBookId,
     // "Ask AI"（引用）事件 → 注入输入框引用区（与划词引用同一链路）
     onQuoteReference: handleAskSelection,
@@ -1006,7 +1062,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
     [],
   );
 
-  const handleSubmit = useCallback(
+  const submit = useCallback(
     async (overrideInput?: string) => {
       if (status !== "ready") return;
 
@@ -1049,9 +1105,8 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
         try {
           const titleSource = stripMarkersForTitle(trimmedInput) || referenceSnapshot[0]?.text || "新对话";
           const thread = await createThread(activeBookId, titleSource.substring(0, 50), [], threadScope);
-          setCurrentThread(thread);
-          // H1：同步赋值 ref，让随后的流式落库立即能读到 thread id
-          currentThreadRef.current = thread;
+          publishThread(thread);
+          requestChatContext.threadId = thread.id;
           useTaskWorkspaceStore
             .getState()
             .bindPendingWorkspaceRoot(chatContext.workspaceHostId, thread.id, requestChatContext.workspaceRootOverride);
@@ -1066,42 +1121,12 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       setImages([]);
       setFiles([]);
 
-      // 消息时间元数据：发送前钉一个发送时刻，随 metadata 落库，供 UI/导出使用（幂等：已有不覆盖）。
-      const sentAtSeconds = Math.floor(Date.now() / 1000);
-
+      // 直接随 SDK 的 user 消息提交，提交和完成快照都能读到，避免请求返回后误改另一分支。
       try {
-        await sendMessage({ parts: messageParts }, { body: { chatContext: requestChatContext } });
-        setMessages((prev) => {
-          if (!Array.isArray(prev) || prev.length === 0) {
-            return prev;
-          }
-
-          const nextMessages = [...prev];
-
-          for (let i = nextMessages.length - 1; i >= 0; i--) {
-            const message = nextMessages[i];
-            if (message?.role !== "user") {
-              continue;
-            }
-            const existingMetadata = (message.metadata as MessageMetadata) || {};
-            if (!existingMetadata.createdAt) {
-              userSentAtRef.current.set(message.id, sentAtSeconds);
-            }
-            nextMessages[i] = {
-              ...message,
-              parts: messageParts,
-              metadata: {
-                ...existingMetadata,
-                references: referenceSnapshot,
-                createdAt: existingMetadata.createdAt ?? sentAtSeconds,
-              } as MessageMetadata,
-            };
-            break;
-          }
-
-          messagesRef.current = nextMessages;
-          return nextMessages;
-        });
+        await sendMessage({
+          parts: messageParts,
+          metadata: { references: referenceSnapshot, createdAt: Math.floor(Date.now() / 1000) },
+        }, { body: { chatContext: requestChatContext } });
       } catch (error) {
         console.error("Failed to send message:", error);
       }
@@ -1118,14 +1143,60 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       threadScope,
       buildMessageParts,
       sendMessage,
-      setMessages,
-      setCurrentThread,
+      publishThread,
+      setReferences,
       setInput,
       chatContext.workspaceHostId,
     ],
   );
 
+  const handleSubmit = useCallback(async (overrideInput?: string) => {
+    if (submittingRef.current || pendingRegeneration.current) return;
+    submittingRef.current = true;
+    try {
+      await submit(overrideInput);
+    } finally {
+      submittingRef.current = false;
+    }
+  }, [submit]);
+
+  const canRetry = status === "ready" || status === "error";
+  // 同步只读回空闲中的当前会话。异步加载期间用户跳转、发送或切换分支时，丢弃这次读取。
+  useEffect(() => {
+    if (!canRetry) return;
+    let cancelled = false;
+    const onSync = async (event: Event) => {
+      const current = currentThreadRef.current;
+      if (!current || !(event as CustomEvent<string[]>).detail.includes(current.id)) return;
+      if (submittingRef.current || pendingRegeneration.current) return;
+      try {
+        const synced = await getThreadById(current.id);
+        if (cancelled || currentThreadRef.current !== current || submittingRef.current || pendingRegeneration.current) return;
+        const path = keepOpenBranch(current.messages, synced);
+        messagesRef.current = path.messages;
+        setMessages(path.messages);
+        publishThread({ ...synced, ...path });
+      } catch (error) {
+        console.warn("同步后读取对话失败:", error);
+      }
+    };
+    window.addEventListener("threads-synced", onSync);
+    return () => {
+      cancelled = true;
+      window.removeEventListener("threads-synced", onSync);
+    };
+  }, [canRetry, publishThread, setMessages]);
+
+  const canChangePath = useCallback(() => {
+    if (canRetry && !pendingRegeneration.current && !submittingRef.current) return true;
+    toast.info("请先停止生成，再切换对话或分支");
+    return false;
+  }, [canRetry]);
+
   const handleNewThread = useCallback(() => {
+    if (!canChangePath()) return;
+    loadVersion.current++;
+    isInit.current = true;
     // 离开当前对话前：有内容、标题仍是占位（首轮自动命名未成功/未触发）、未星标 →
     // 后台无感补一次 AI 命名（用户拍板：点「新对话」时对存量未命名对话补命名；
     // 手动命名过的标题不是占位、星标对话不动，均自然跳过；失败静默保留占位）
@@ -1151,11 +1222,12 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       }
     }
     useTaskWorkspaceStore.getState().clearPendingWorkspaceRoot(chatContext.workspaceHostId);
-    setCurrentThread(null);
+    publishThread(null);
+    messagesRef.current = [];
     setMessages([]);
     setDisplayError(null);
     setReferences([]);
-  }, [setCurrentThread, setMessages, selectedModel, queryClient, chatContext.workspaceHostId]);
+  }, [canChangePath, publishThread, setMessages, setReferences, selectedModel, queryClient, chatContext.workspaceHostId]);
 
   const handleShowThreads = useCallback(() => {
     if (!showThreads) {
@@ -1166,13 +1238,19 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
 
   const handleSelectThread = useCallback(
     async (threadSummary: ThreadSummary) => {
+      if (!canChangePath()) return;
+      const version = ++loadVersion.current;
       try {
         const fullThread = await getThreadById(threadSummary.id);
+        if (version !== loadVersion.current || !mountedRef.current || !canChangePath()) return;
         if (fullThread.book_id) {
           setActiveBookId(fullThread.book_id);
         }
 
-        setCurrentThread(fullThread);
+        isInit.current = true;
+        publishThread(fullThread);
+        messagesRef.current = fullThread.messages;
+        setDisplayError(null);
         setMessages(fullThread.messages);
         setReferences([]);
         setShowThreads(false);
@@ -1181,42 +1259,77 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
         console.error("Failed to load thread:", error);
       }
     },
-    [setCurrentThread, setMessages, setActiveBookId],
+    [canChangePath, publishThread, setMessages, setActiveBookId, setReferences],
   );
 
   const handleBackFromThreads = useCallback(() => {
     setShowThreads(false);
   }, []);
 
-  const handleRetry = useCallback(async () => {
-    if (status !== "ready" && status !== "error") return;
-    const currentMessages = messagesRef.current;
-    if (currentMessages.length === 0) return;
-
-    const lastMessage = currentMessages[currentMessages.length - 1];
-
+  const handleRetry = useCallback(async (messageId?: string) => {
+    if (!canChangePath()) return;
+    const current = messagesRef.current;
+    const target = messageId ? current.find((message) => message.id === messageId) : current.at(-1);
+    if (!target) return;
     setDisplayError(null);
 
     try {
-      if (lastMessage?.role === "assistant") {
-        const metadata = lastMessage.metadata as MessageMetadata | undefined;
-        if (metadata?.interrupted === true && metadata.finishReason === "length") {
+      if (target.role === "assistant") {
+        const metadata = target.metadata as MessageMetadata | undefined;
+        if (target === current.at(-1) && metadata?.interrupted && metadata.finishReason === "length") {
           await handleSubmit(
             "请从上次回答中断的位置继续，保留已有内容，不要从头重写；如果上次只有思考，请直接给出完整回答。",
           );
-        } else {
-          await regenerate({ messageId: lastMessage.id });
+          return;
         }
-      } else {
+        const thread = currentThreadRef.current;
+        if (!thread) return;
+        pendingRegeneration.current = { thread: { ...thread, messages: current }, messageId: target.id };
+        await regenerate({ messageId: target.id });
+      } else if (target === current.at(-1)) {
         await sendMessage();
       }
     } catch (retryError) {
-      console.error("Retry failed:", retryError);
+      pendingRegeneration.current = null;
+      messagesRef.current = current;
+      setMessages(current);
+      setDisplayError(normalizeChatError(retryError));
     }
-  }, [handleSubmit, regenerate, sendMessage, status]);
+  }, [canChangePath, handleSubmit, regenerate, sendMessage, setMessages]);
 
-  // 「重新生成」为恒存在能力（用户 2026-08-08）：ready/error 均可重跑末条，不再依赖错误/中断条件
-  const canRetry = status === "ready" || status === "error";
+  const changeBranch = useCallback((messageId: string, direction?: -1 | 1) => {
+    const thread = currentThreadRef.current;
+    if (!thread || !canChangePath()) return;
+    const previous = { ...thread, messages: messagesRef.current };
+    const path = direction
+      ? selectChatBranch(previous, messageId, direction)
+      : forkChatBranch(previous, messageId, generateId());
+    if (!path) return;
+    const updated = { ...thread, ...path };
+    setDisplayError(null);
+    messagesRef.current = path.messages;
+    setMessages(path.messages);
+    publishThread(updated);
+    if (!direction) inputElRef.current?.focus({ preventScroll: true });
+    void persistMessagesNow(updated).then((saved) => {
+      if (!mountedRef.current || currentThreadRef.current?.id !== thread.id) return;
+      if (saved) {
+        if (!direction) toast.success("已从此回答创建分支，可以继续追问");
+        return;
+      }
+      if (currentThreadRef.current !== updated || submittingRef.current || pendingRegeneration.current) return;
+      messagesRef.current = previous.messages;
+      setMessages(previous.messages);
+      publishThread(previous);
+    });
+    return path.messages[previous.messages.findIndex((message) => message.id === messageId)]?.id;
+  }, [canChangePath, persistMessagesNow, publishThread, setMessages]);
+
+  const branchActions = useMemo<ChatBranchActions>(() => ({
+    positions: currentThread ? branchPositions(currentThread) : new Map(),
+    fork: (messageId) => changeBranch(messageId),
+    select: changeBranch,
+  }), [changeBranch, currentThread]);
 
   return {
     // 基础状态
@@ -1255,6 +1368,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
     // 消息处理
     handleSubmit,
     handleRetry,
+    branchActions,
 
     // 线程管理
     handleNewThread,

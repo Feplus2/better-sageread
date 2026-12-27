@@ -28,7 +28,7 @@ function buildDialogueText(messages: UIMessage[] | undefined): string {
   return lines.join("\n");
 }
 
-export const createReadThreadTool = (scopeThreadId: string | undefined) =>
+export const createReadThreadTool = (scopeThreadId: string | undefined, requestMessages?: UIMessage[]) =>
   tool({
     description: `读回一条对话的完整问答记录（仅用户提问与 AI 回答，不含工具调用结果）。
 
@@ -81,7 +81,8 @@ export const createReadThreadTool = (scopeThreadId: string | undefined) =>
         throw new Error(`未找到对话 ${targetId}`);
       }
 
-      const full = buildDialogueText(thread.messages);
+      const messages = targetId === scopeThreadId && requestMessages ? requestMessages : thread.messages;
+      const full = buildDialogueText(messages);
       const start = Math.min(offset ?? 0, full.length);
       const limit = maxChars ?? DEFAULT_READ_CHARS;
       const slice = full.slice(start, start + limit);
@@ -95,7 +96,7 @@ export const createReadThreadTool = (scopeThreadId: string | undefined) =>
           ? `${slice}\n\n……（对话过长，已截断，完整长度 ${full.length} 字符；用 offset ${end} 续读，或调大 maxChars）`
           : slice,
         totalChars: full.length,
-        messageCount: thread.messages?.length ?? 0,
+        messageCount: messages?.length ?? 0,
         offset: start,
         truncated,
         meta: {

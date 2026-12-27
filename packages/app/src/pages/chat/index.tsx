@@ -204,6 +204,7 @@ function ChatPage() {
     registerInputEl,
     handleSubmit,
     handleRetry,
+    branchActions,
     handleNewThread,
     canRetry,
     handleShowThreads,
@@ -417,6 +418,7 @@ function ChatPage() {
                       scrollKey={currentThread?.id ?? "__global__"}
                       onReasoningTimesUpdate={handleReasoningTimesUpdate}
                       onRetry={handleRetry}
+                      branchActions={branchActions}
                       canRetry={canRetry}
                       onAskSelection={handleAskSelection}
                       onViewToolDetail={handleViewToolDetail}

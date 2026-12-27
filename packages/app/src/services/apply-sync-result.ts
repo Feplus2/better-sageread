@@ -23,6 +23,7 @@ const ANTI_JUMP_WINDOW_MS = 60_000;
 export async function applySyncResult(result: SyncRunResult, queryClient: QueryClient): Promise<void> {
   if (result.thread_ids.length > 0) {
     queryClient.invalidateQueries({ queryKey: ["threads"] });
+    window.dispatchEvent(new CustomEvent("threads-synced", { detail: result.thread_ids }));
   }
   if (result.notes_changed) {
     queryClient.invalidateQueries({ queryKey: ["annotations"] });

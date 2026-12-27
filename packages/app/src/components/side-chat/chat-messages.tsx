@@ -21,6 +21,7 @@ import { useEffectiveMotionMode } from "@/hooks/use-motion-mode";
 import { type ReasoningTimes, useReasoningTimer } from "@/hooks/use-reasoning-timer";
 import { useStreamReveal } from "@/hooks/use-stream-reveal";
 import { useTextSelection } from "@/hooks/use-text-selection";
+import type { ChatBranchActions } from "@/lib/chat-branches";
 import { exportMessagesToImage } from "@/lib/export-thread-image";
 import { exportMessageToMarkdown } from "@/lib/export-thread-markdown";
 import { cn } from "@/lib/utils";
@@ -37,6 +38,7 @@ import {
   ChevronDown,
   Copy,
   Download,
+  GitBranch,
   Image as ImageIcon,
   Loader2,
   Maximize2,
@@ -47,6 +49,7 @@ import {
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import type { StickToBottomContext } from "use-stick-to-bottom";
+import { BranchSwitcher } from "./branch-switcher";
 import { ChatSelectionPopup } from "./chat-selection-popup";
 
 export const TOOL_NAME_MAP: Record<string, string> = {
@@ -231,8 +234,9 @@ interface ChatMessagesProps {
   scrollKey?: string | number;
   bookId?: string | null;
   onReasoningTimesUpdate?: (messageId: string, reasoningTimes: ReasoningTimes) => void;
-  onRetry?: () => void | Promise<void>;
+  onRetry?: (messageId?: string) => void | Promise<void>;
   canRetry?: boolean;
+  branchActions?: ChatBranchActions;
   onAskSelection?: (text: string) => void;
   onViewToolDetail?: (toolPart: any) => void;
   onOpenLocalFile?: (path: string) => void;
@@ -480,7 +484,8 @@ function ChatMessagesComponent({
   bookId,
   onReasoningTimesUpdate,
   onRetry,
-  canRetry = true,
+  canRetry: allowRetry = true,
+  branchActions,
   onAskSelection,
   onViewToolDetail,
   onOpenLocalFile,
@@ -500,6 +505,7 @@ function ChatMessagesComponent({
   const lastMessage = messages[messages.length - 1] as UIMessage;
   const reasoningPart = lastMessage?.parts?.findLast((part: UIMessagePart<any, any>) => part.type === "reasoning");
   const isStreaming = status === "streaming";
+  const canRetry = allowRetry && !isStreaming && status !== "submitted";
   // 流式揭示动效仅在"完整动效"档生效（性能档 / 系统减少动态效果时回退到达即渲染）
   const revealAllowed = useEffectiveMotionMode() === "full";
   const reasoningActive = isStreaming && !!reasoningPart && reasoningPart?.state === "streaming";
@@ -521,6 +527,11 @@ function ChatMessagesComponent({
   const firstMessageId = messages[0]?.id;
   const prevFirstIdRef = useRef(firstMessageId);
   const prevLengthRef = useRef(messages.length);
+  const branchTarget = useRef<string | null>(null);
+  const jumpToBranch = (id: string) => {
+    stickContextRef?.current?.stopScroll();
+    branchTarget.current = id;
+  };
   useEffect(() => {
     if (prevFirstIdRef.current !== firstMessageId) {
       prevFirstIdRef.current = firstMessageId;
@@ -593,6 +604,22 @@ function ChatMessagesComponent({
       if (navBridge.current.ensureVisible) navBridge.current.ensureVisible = undefined;
     };
   });
+
+  // 恢复一条很长的旧路径时，分叉点可能已在尾部渲染窗口之外。仍停在切换处，方便逐个对照。
+  useLayoutEffect(() => {
+    const id = branchTarget.current;
+    if (!id) return;
+    const index = messages.findIndex((message) => message.id === id);
+    if (index < 0) return;
+    prevLengthRef.current = messages.length;
+    if (index < windowStartIndex || index >= windowEndIndex) {
+      navBridge?.current.ensureVisible?.(id);
+      return;
+    }
+    branchTarget.current = null;
+    const scroll = stickContextRef?.current?.scrollRef.current;
+    scroll?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [messages, navBridge, stickContextRef, windowStartIndex, windowEndIndex]);
 
   // 扩展后保持视口内容不跳：优先用「锚点元素法」——记录扩展前视口内第一条消息的
   // id 与相对位置，扩展后按同一元素的新位置反算 scrollTop（免疫原生 overflow-anchor
@@ -941,11 +968,10 @@ function ChatMessagesComponent({
                   <div data-region="chat-message-assistant" className="group flex w-full flex-col gap-0">
                     {renderMessageParts(message.parts, isLastMessage, true, message.id)}
                     {((!isStreaming && isLastMessage) || !isLastMessage) && !selectionMode && (
-                      <div className="flex items-center justify-between">
-                        <MessageActions className="-ml-2.5 flex transform-gpu gap-0">
-                          {/* 末条 assistant 恒提供重试；只有长度截断时改为续问文案。 */}
-                          {isLastMessage && !!onRetry && (
-                            <MessageAction tooltip={retryLabel} delayDuration={100}>
+                      <div className="flex flex-wrap items-center justify-between gap-x-2">
+                        <MessageActions className="-ml-2 flex transform-gpu flex-wrap gap-0">
+                          {!!onRetry && (
+                            <MessageAction tooltip={lengthInterrupted ? retryLabel : "重新生成，保留原回答"} delayDuration={100}>
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -953,13 +979,29 @@ function ChatMessagesComponent({
                                 className="size-7 rounded-full"
                                 disabled={!canRetry}
                                 onClick={() => {
-                                  onRetry?.();
+                                  void onRetry(message.id);
                                 }}
                               >
                                 <RefreshCw size={12} />
                               </Button>
                             </MessageAction>
                           )}
+                          {branchActions && (
+                            <MessageAction tooltip="从此回答创建分支，继续追问" delayDuration={100}>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                aria-label="从此回答创建分支"
+                                className="size-7 rounded-full"
+                                disabled={!canRetry}
+                                onClick={() => branchActions.fork(message.id)}
+                              >
+                                <GitBranch size={14} />
+                              </Button>
+                            </MessageAction>
+                          )}
+                          <BranchSwitcher messageId={message.id} actions={branchActions} disabled={!canRetry} onJump={jumpToBranch} />
                           <MessageAction
                             tooltip={copiedMessageIds.has(message.id) ? "已复制" : "复制"}
                             delayDuration={100}
@@ -1048,7 +1090,7 @@ function ChatMessagesComponent({
                           )}
                         </MessageActions>
                         {message.metadata && (
-                          <div className="flex items-center gap-2 text-neutral-500 text-xs dark:text-neutral-400">
+                          <div className="ml-auto flex flex-wrap items-center justify-end gap-x-2 text-neutral-500 text-xs dark:text-neutral-400">
                             {message.metadata.totalUsage && (
                               <span className="text-xs">{message.metadata.totalUsage.totalTokens} tokens</span>
                             )}
@@ -1082,9 +1124,11 @@ function ChatMessagesComponent({
                     {!selectionMode && (
                       <MessageActions
                         className={cn(
-                          "flex transform-gpu justify-end gap-0 opacity-0 transition-opacity duration-150 group-hover:opacity-100",
+                          "flex transform-gpu flex-wrap justify-end gap-0 transition-opacity duration-150",
+                          !branchActions?.positions.has(message.id) && "opacity-0 focus-within:opacity-100 group-hover:opacity-100",
                         )}
                       >
+                        <BranchSwitcher messageId={message.id} actions={branchActions} disabled={!canRetry} onJump={jumpToBranch} />
                         {canShowRetry && (
                           <MessageAction tooltip="刷新重试" delayDuration={100}>
                             <Button

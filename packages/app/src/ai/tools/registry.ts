@@ -11,7 +11,7 @@ import { useLibraryStore } from "@/store/library-store";
  *   与本函数返回值合并（见 src/ai/mcp/mcp-manager.ts），不在此同步组装
  */
 import { useLlamaStore } from "@/store/llama-store";
-import type { Tool } from "ai";
+import type { Tool, UIMessage } from "ai";
 import {
   askAppHelpTool,
   convertPdfTool,
@@ -103,6 +103,8 @@ export interface ToolContext {
   paperScopeIds?: string[] | null;
   /** 当前对话 id（useChatState 每轮注入；readThread 的缺省锚点。新对话首条消息时为空） */
   threadId?: string;
+  /** 本次请求的未压缩路径。重生成早期回答时，落库的路径仍含原回答和后续问答。 */
+  threadMessages?: UIMessage[];
 }
 
 // ==================== 注册表 ====================
@@ -415,7 +417,7 @@ export function getToolsForScope(agentScope: AgentScope, context?: ToolContext):
   // 2.5 对话召回（上下文工厂，三 scope 通用）：有当前对话才注入——新对话首条消息时
   // currentThread 尚未建立，"本次对话"不存在，工具无意义（此时上下文里也没有可召回的早期内容）
   if (context?.threadId) {
-    tools.readThread = createReadThreadTool(context.threadId) as Tool;
+    tools.readThread = createReadThreadTool(context.threadId, context.threadMessages) as Tool;
   }
 
   // 3. 阅读助手专属：RAG 工具（需要 bookId + 向量能力 + 本书已建索引）+ 章节直读兜底（常驻；

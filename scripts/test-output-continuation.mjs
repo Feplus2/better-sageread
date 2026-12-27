@@ -146,6 +146,7 @@ const stubs = new Map([
      export function convertFileSrc(path) { return path; }
      export function parseMcpToolName() { return null; }
      export async function invoke(command, args = {}) {
+      if (globalThis.__threadFixture && command.includes("thread")) return globalThis.__threadFixture(command, args);
       if (command.includes("app_data_dir") || command === "plugin:path|resolve_directory") return "F:/default";
     if (command === "get_skills" || command === "list_prompt_presets") return [];
       if (command === "agent_read_file") return { content: "", totalLines: 0 };
@@ -193,6 +194,8 @@ writeFileSync(
    export { createModelInstance } from "${posix(join(src, "ai/providers/factory.ts"))}";
    export { useProviderStore } from "${posix(join(src, "store/provider-store.ts"))}";
    export { useChatState } from "${posix(join(src, "hooks/use-chat-state.ts"))}";
+   export { getThreadById } from "${posix(join(src, "services/thread-service.ts"))}";
+   export { createReadThreadTool } from "${posix(join(src, "ai/tools/read-thread.ts"))}";
    export { default as React, act } from "react";
    export { createRoot } from "react-dom/client";
    export { QueryClient, QueryClientProvider } from "@tanstack/react-query";`,
@@ -203,6 +206,7 @@ await esbuild.build({
   format: "esm",
   platform: "node",
   jsx: "automatic",
+  define: { "import.meta.env.DEV": "true" },
   outfile,
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   nodePaths: [join(root, "packages/app/node_modules")],
@@ -224,9 +228,30 @@ const {
 } = api;
 const queryClient = new QueryClient();
 const transportTriggers = [];
+const transportMessages = [];
 const originalSendMessages = CustomChatTransport.prototype.sendMessages;
 CustomChatTransport.prototype.sendMessages = function (options) {
   transportTriggers.push(options.trigger);
+  transportMessages.push(options.messages);
+  if (globalThis.__branchFailure === "error") throw new Error("fixture: generation failed");
+  if (globalThis.__branchFailure === "empty") {
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue({ type: "start" });
+        controller.enqueue({ type: "start-step" });
+        controller.enqueue({ type: "finish-step" });
+        controller.enqueue({ type: "finish", finishReason: "stop" });
+        controller.close();
+      },
+    });
+  }
+  if (globalThis.__branchFailure === "abort") {
+    return new ReadableStream({
+      start(controller) {
+        options.abortSignal.addEventListener("abort", () => controller.close(), { once: true });
+      },
+    });
+  }
   return originalSendMessages.call(this, options);
 };
 const model = {
@@ -395,6 +420,164 @@ await test("普通重试仍走 regenerate，不被续问逻辑改变", async () 
   await act(async () => root.unmount());
   host.remove();
 });
+
+const ids = (messages) => messages.map((item) => item.id);
+async function withBranchChat(run) {
+  const row = {
+    id: "branches",
+    title: "fixture",
+    updated_at: 1,
+    messages: JSON.stringify(["q", "original", "followup", "answer"].map((id, index) => ({
+      id, role: index % 2 ? "assistant" : "user", parts: [{ type: "text", text: id }],
+    }))),
+    metadata: JSON.stringify({ mobileSavedMessageIds: ["original"], conversationSummary: { text: "common" } }),
+  };
+  globalThis.__threadFixture = async (command, { payload }) => {
+    if (command === "edit_thread") {
+      const metadata = JSON.parse(row.metadata);
+      for (const [key, value] of Object.entries(payload.metadata_patch ?? {})) {
+        if (value == null) delete metadata[key];
+        else metadata[key] = value;
+      }
+      row.metadata = JSON.stringify(metadata);
+      row.messages = payload.messages_json ?? row.messages;
+      row.updated_at++;
+    }
+    return { ...row };
+  };
+  globalThis.__outputFinishReason = "stop";
+  const initial = await api.getThreadById(row.id);
+  let state;
+  function Harness() {
+    const [currentThread, setCurrentThread] = React.useState(initial);
+    state = useChatState({
+      chatContext: { agentScope: "central" },
+      setActiveBookId: () => {},
+      currentThread,
+      setCurrentThread,
+    });
+    return null;
+  }
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const flush = async () => act(async () => new Promise((resolve) => setTimeout(resolve, 170)));
+  try {
+    await act(async () => {
+      root.render(React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(Harness)));
+    });
+    await flush();
+    await run(() => state, row, flush);
+  } finally {
+    await act(async () => root.unmount());
+    delete globalThis.__threadFixture;
+    delete globalThis.__branchFailure;
+  }
+}
+
+await test("从较早回答分支不请求模型，两路追问、保存、重开均只读所选路径", () =>
+  withBranchChat(async (read, row, flush) => {
+    const count = transportMessages.length;
+    await act(async () => read().setInput("草稿"));
+    await act(async () => read().branchActions.fork("original"));
+    await flush();
+    const copy = read().messages.at(-1);
+    assert.equal(read().input, "草稿");
+    assert.notEqual(copy.id, "original");
+    assert.equal(copy.parts[0].text, "original");
+    assert.deepEqual(ids(read().messages), ["q", copy.id]);
+    assert.equal(transportMessages.length, count);
+    await act(async () => read().handleSubmit("另一条追问"));
+    await waitForReady(read);
+    assert.deepEqual(ids(transportMessages.at(-1)).slice(0, -1), ["q", copy.id]);
+    const second = ids(read().messages);
+    await act(async () => read().branchActions.select(copy.id, -1));
+    await flush();
+    const first = ["q", "original", "followup", "answer"];
+    assert.deepEqual(ids(read().messages), first);
+    assert.deepEqual(ids((await api.getThreadById(row.id)).messages), first);
+    await act(async () => read().handleSubmit("原版追问"));
+    await waitForReady(read);
+    assert.deepEqual(ids(transportMessages.at(-1)).slice(0, -1), first);
+    await act(async () => read().handleNewThread());
+    await act(async () => read().handleSelectThread({ id: row.id }));
+    await flush();
+    await act(async () => read().branchActions.select("original", 1));
+    await flush();
+    assert.deepEqual(ids(read().messages), second);
+    const meta = JSON.parse(row.metadata);
+    assert.equal(meta.conversationSummary.text, "common");
+    assert.deepEqual(meta.mobileSavedMessageIds, ["original"]);
+  }),
+);
+
+await test("重生成旧回答只提交原问题，回读工具也不能绕过分支，完成后可恢复原问答", () =>
+  withBranchChat(async (read, row, flush) => {
+    await act(async () => read().handleRetry("original"));
+    await waitForReady(read);
+    await flush();
+    const sent = transportMessages.at(-1);
+    assert.deepEqual(ids(sent), ["q"]);
+    const recall = await api.createReadThreadTool(row.id, sent).execute({ reasoning: "检查分支" });
+    assert.equal(recall.messageCount, 1);
+    assert.doesNotMatch(recall.content, /original|followup|answer/);
+    const reply = read().messages.at(-1);
+    assert.deepEqual(read().branchActions.positions.get(reply.id), { index: 1, count: 2 });
+    await act(async () => read().branchActions.select(reply.id, -1));
+    await flush();
+    assert.deepEqual(ids(read().messages), ["q", "original", "followup", "answer"]);
+  }),
+);
+
+await test("同步后显示另一端的分支，保留当前阅读位置和草稿，切换后追问使用对应路径", () =>
+  withBranchChat(async (read, row, flush) => {
+    await act(async () => read().setInput("草稿"));
+    const path = JSON.parse(row.messages);
+    const hidden = path.slice(1).map((node, i) => ({ ...node, metadata: { parentMessageId: path[i].id } }));
+    const phone = { ...path[1], id: "phone", metadata: { parentMessageId: "q", branchOrder: 1 } };
+    row.messages = JSON.stringify([path[0], phone]);
+    row.metadata = JSON.stringify({ ...JSON.parse(row.metadata), chatBranches: hidden });
+    row.updated_at++;
+    await act(async () => {
+      window.dispatchEvent(new window.CustomEvent("threads-synced", { detail: [row.id] }));
+    });
+    await flush();
+    assert.deepEqual(ids(read().messages), ids(path));
+    assert.equal(read().input, "草稿");
+    assert.deepEqual(read().branchActions.positions.get("original"), { index: 0, count: 2 });
+    assert.deepEqual(ids(JSON.parse(row.messages)), ["q", "phone"]);
+    await act(async () => { read().branchActions.select("original", 1); });
+    await flush();
+    assert.deepEqual(ids(read().messages), ["q", "phone"]);
+    await act(async () => read().handleSubmit("手机分支追问"));
+    await waitForReady(read);
+    assert.deepEqual(ids(transportMessages.at(-1)).slice(0, -1), ["q", "phone"]);
+  }),
+);
+
+for (const failure of ["error", "abort", "empty"]) {
+  await test(`重生成遇到 ${failure}，原路径不被覆盖，下一次普通发送不误建分支`, () =>
+    withBranchChat(async (read, row, flush) => {
+      const original = row.messages;
+      globalThis.__branchFailure = failure;
+      let done;
+      await act(async () => { done = read().handleRetry("original"); });
+      if (failure === "abort") {
+        assert.equal(read().canRetry, false);
+        assert.equal(row.messages, original);
+        await act(async () => read().stop());
+      }
+      await act(async () => done);
+      await flush();
+      assert.deepEqual(ids(read().messages), ids(JSON.parse(original)));
+      assert.equal(row.messages, original);
+      delete globalThis.__branchFailure;
+      await act(async () => read().handleSubmit("继续"));
+      await waitForReady(read);
+      assert.deepEqual(ids(transportMessages.at(-1)).slice(0, -1), ids(JSON.parse(original)));
+      assert.equal(read().branchActions.positions.size, 0);
+    }),
+  );
+}
 
 console.log(`\n结果：${passed} passed, ${failed} failed`);
 window.close();

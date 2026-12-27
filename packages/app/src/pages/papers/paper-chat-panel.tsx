@@ -96,6 +96,7 @@ export function PaperChatPanel({ paperId, paperTitle }: PaperChatPanelProps) {
     registerInputEl,
     handleSubmit,
     handleRetry,
+    branchActions,
     handleNewThread,
     canRetry,
     handleShowThreads,
@@ -266,6 +267,7 @@ export function PaperChatPanel({ paperId, paperTitle }: PaperChatPanelProps) {
                   bookId={currentThread?.book_id ?? paperId ?? null}
                   onReasoningTimesUpdate={handleReasoningTimesUpdate}
                   onRetry={handleRetry}
+                  branchActions={branchActions}
                   canRetry={canRetry}
                   onAskSelection={handleAskSelection}
                   onViewToolDetail={handleViewToolDetail}

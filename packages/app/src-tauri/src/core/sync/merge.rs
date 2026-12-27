@@ -1,3 +1,4 @@
+use crate::core::threads::branches::merge_histories;
 use serde_json::Value;
 
 /// threads 整行数据（消息字段是 JSON 字符串）
@@ -169,11 +170,51 @@ fn group_index_for(
     group
 }
 
-/// threads 行级合并：messages 永远并集合并，其余字段整行 LWW
+// 离线操作可能发生在同一毫秒。先比较路径，再比较候选集，避免两端都偏好自己的版本。
+fn branch_tiebreaker(row: &ThreadRowData) -> (String, usize, String, &str, i64) {
+    let mut path = serde_json::from_str::<Value>(&row.messages).unwrap_or_default();
+    let mut metadata = serde_json::from_str::<Value>(&row.metadata).unwrap_or_default();
+    path.sort_all_objects();
+    metadata.sort_all_objects();
+    let count = metadata["chatBranches"].as_array().map_or(0, Vec::len);
+    (
+        path.to_string(),
+        count,
+        metadata.to_string(),
+        &row.title,
+        row.starred,
+    )
+}
+
+/// 新版带父指针的对话按路径合并。旧线性记录保留原锚点合并。标题等字段继续 LWW。
 pub fn merge_thread_row(local: Option<&ThreadRowData>, remote: &ThreadRowData) -> ThreadRowData {
     match local {
         None => remote.clone(),
         Some(local) => {
+            if [local, remote].iter().any(|row| {
+                row.messages.contains("\"parentMessageId\"")
+                    || row.metadata.contains("\"chatBranches\"")
+                    || row.metadata.contains("\"mobileBranches\"")
+            }) {
+                let (preferred, other) = if remote.updated_at > local.updated_at
+                    || (remote.updated_at == local.updated_at
+                        && branch_tiebreaker(remote) > branch_tiebreaker(local))
+                {
+                    (remote, local)
+                } else {
+                    (local, remote)
+                };
+                if let Some((messages, metadata)) = merge_histories(
+                    (&preferred.messages, &preferred.metadata),
+                    (&other.messages, &other.metadata),
+                ) {
+                    return ThreadRowData {
+                        messages,
+                        metadata,
+                        ..preferred.clone()
+                    };
+                }
+            }
             let merged_messages = merge_thread_messages(&local.messages, &remote.messages);
             let messages = serde_json::to_string(&merged_messages).unwrap_or_else(|_| "[]".to_string());
             if remote_wins(Some(local.updated_at), remote.updated_at) {
@@ -210,6 +251,138 @@ mod tests {
 
     fn ids(msgs: &[Value]) -> Vec<String> {
         msgs.iter().map(|m| m["id"].as_str().unwrap().to_string()).collect()
+    }
+
+    fn branched_row(keys: &[&str], at: i64) -> ThreadRowData {
+        let path: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .map(|(i, key)| {
+                serde_json::json!({
+                    "id":key, "role":if i % 2 == 0 {"user"} else {"assistant"},
+                    "parts":[{"type":"text","text":key}],
+                    "metadata":{"parentMessageId":i.checked_sub(1).map(|j| keys[j])}
+                })
+            })
+            .collect();
+        ThreadRowData {
+            id: "t".into(),
+            book_id: None,
+            title: "fixture".into(),
+            metadata: "{}".into(),
+            messages: msgs_json(&path),
+            scope: "global".into(),
+            starred: 0,
+            created_at: 1,
+            updated_at: at,
+        }
+    }
+
+    #[test]
+    fn branched_qa_sync_converges_without_flattening() {
+        let phone = branched_row(&["q", "a", "mq", "ma"], 5);
+        let desktop = branched_row(&["q", "a", "dq", "da", "dq2", "da2"], 7);
+        let merged = merge_thread_row(Some(&phone), &desktop);
+        assert_eq!(merged, merge_thread_row(Some(&desktop), &phone));
+        assert_eq!(
+            ids(&parse_messages(&merged.messages)),
+            ["q", "a", "dq", "da", "dq2", "da2"]
+        );
+        let metadata: Value = serde_json::from_str(&merged.metadata).unwrap();
+        assert_eq!(
+            ids(metadata["chatBranches"].as_array().unwrap()),
+            ["mq", "ma"]
+        );
+        assert_eq!(
+            metadata["chatBranches"][0]["metadata"]["parentMessageId"],
+            "a"
+        );
+        assert_eq!(
+            metadata["chatBranches"][1]["metadata"]["parentMessageId"],
+            "mq"
+        );
+        assert_eq!(merged, merge_thread_row(Some(&merged), &phone));
+        assert_eq!(merged, merge_thread_row(Some(&merged), &desktop));
+    }
+
+    #[test]
+    fn branched_conflict_keeps_both_versions_and_their_children() {
+        let mut old = branched_row(&["q", "a", "old-q", "old-a"], 2);
+        let mut path = parse_messages(&old.messages);
+        path[1]["parts"][0]["text"] = serde_json::json!("other answer");
+        old.messages = msgs_json(&path);
+        let new = branched_row(&["q", "a", "new-q", "new-a"], 3);
+        let merged = merge_thread_row(Some(&new), &old);
+        let metadata: Value = serde_json::from_str(&merged.metadata).unwrap();
+        let hidden = metadata["chatBranches"].as_array().unwrap();
+        assert_eq!(hidden.len(), 3);
+        assert_eq!(hidden[0]["parts"][0]["text"], "other answer");
+        assert_ne!(hidden[0]["id"], "a");
+        assert_eq!(hidden[1]["metadata"]["parentMessageId"], hidden[0]["id"]);
+        assert_eq!(merged, merge_thread_row(Some(&merged), &old));
+        old.updated_at = 4;
+        let reversed = merge_thread_row(Some(&merged), &old);
+        let metadata: Value = serde_json::from_str(&reversed.metadata).unwrap();
+        let hidden = metadata["chatBranches"].as_array().unwrap();
+        assert_eq!(hidden.len(), 3);
+        assert_eq!(hidden[0]["parts"][0]["text"], "a");
+        assert_eq!(hidden[1]["metadata"]["parentMessageId"], hidden[0]["id"]);
+        assert_eq!(reversed, merge_thread_row(Some(&reversed), &merged));
+    }
+
+    #[test]
+    fn branched_sync_same_timestamp_keeps_both_hidden_sets_on_replay() {
+        let mut phone = branched_row(&["q", "a"], 5);
+        let mut desktop = phone.clone();
+        for (row, answer) in [(&mut phone, "phone"), (&mut desktop, "desktop")] {
+            let path = parse_messages(&branched_row(&["q", answer], 4).messages);
+            row.metadata = serde_json::json!({"chatBranches":[path[1]]}).to_string();
+        }
+        let merged = merge_thread_row(Some(&phone), &desktop);
+        assert_eq!(merged, merge_thread_row(Some(&desktop), &phone));
+        let metadata: Value = serde_json::from_str(&merged.metadata).unwrap();
+        assert_eq!(metadata["chatBranches"].as_array().unwrap().len(), 2);
+        assert_eq!(merged, merge_thread_row(Some(&phone), &merged));
+        assert_eq!(merged, merge_thread_row(Some(&desktop), &merged));
+    }
+
+    #[test]
+    fn branched_legacy_mobile_selection_keeps_original_followups() {
+        let mut phone = branched_row(&["q", "actual", "follow", "reply"], 8);
+        let variant = parse_messages(&branched_row(&["q", "shown"], 7).messages);
+        let actual = parse_messages(&phone.messages);
+        phone.metadata = serde_json::json!({
+            "mobileBranches":{"q":{"selected":0,"variants":[variant[1],actual[1]]}},
+            "mobileSavedMessageIds":["shown"]
+        })
+        .to_string();
+        let desktop = branched_row(&["q", "desktop"], 4);
+        let merged = merge_thread_row(Some(&phone), &desktop);
+        assert_eq!(ids(&parse_messages(&merged.messages)), ["q", "shown"]);
+        let metadata: Value = serde_json::from_str(&merged.metadata).unwrap();
+        assert!(metadata.get("mobileBranches").is_none());
+        assert_eq!(metadata["mobileSavedMessageIds"][0], "shown");
+        assert_eq!(
+            ids(metadata["chatBranches"].as_array().unwrap()),
+            ["actual", "follow", "reply", "desktop"]
+        );
+        assert_eq!(
+            metadata["chatBranches"][1]["metadata"]["parentMessageId"],
+            "actual"
+        );
+        assert_eq!(merged, merge_thread_row(Some(&merged), &phone));
+    }
+
+    #[test]
+    fn branched_partial_or_shorter_update_does_not_create_a_sibling() {
+        let mut part = branched_row(&["q", "a"], 5);
+        let mut path = parse_messages(&part.messages);
+        path[1]["parts"][0] = serde_json::json!({"type":"text","text":"","state":"streaming"});
+        part.messages = msgs_json(&path);
+        let full = branched_row(&["q", "a", "q2", "a2"], 2);
+        let merged = merge_thread_row(Some(&part), &full);
+        assert_eq!(merged.messages, full.messages);
+        assert_eq!(merged.metadata, "{}");
     }
 
     #[test]

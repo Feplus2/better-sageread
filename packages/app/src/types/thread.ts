@@ -1,13 +1,12 @@
-import type { UIMessage } from "ai";
+import type { ChatPath } from "@/lib/chat-branches";
 
 export type ThreadScope = "global" | "book";
 
-export interface Thread {
+export interface Thread extends ChatPath {
   id: string;
   book_id: string | null;
   title: string;
   metadata: string;
-  messages: UIMessage[];
   starred: boolean;
   scope: ThreadScope;
   created_at: number;

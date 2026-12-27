@@ -253,6 +253,7 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
           retrievalScope: chatContext?.retrievalScope,
           paperScopeIds: chatContext?.paperScopeIds,
           threadId: chatContext?.threadId,
+          threadMessages: options.messages,
         }),
         ...mcp.tools,
       },

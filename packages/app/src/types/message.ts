@@ -47,6 +47,10 @@ export interface FileAttachment {
  * Includes custom fields for our application
  */
 export interface MessageMetadata {
+  /** 所属会话树。根节点为 null，未迁移的旧线性消息不带该字段。 */
+  parentMessageId?: string | null;
+  branchOrder?: number;
+
   // Provider information
   provider?: SelectedModel | null;
   selectedModel?: SelectedModel | null;

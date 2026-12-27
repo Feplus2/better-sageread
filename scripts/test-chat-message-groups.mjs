@@ -134,10 +134,12 @@ async function render(parts, options = {}) {
         { autoScroll: false, resize: "instant" },
         React.createElement(ChatMessages, {
           messages: options.messages ?? [{ id: "m1", role: "assistant", parts }],
-          status: "ready",
+          status: options.status ?? "ready",
           error: null,
           onRetry: options.onRetry,
           canRetry: options.canRetry,
+          branchActions: options.branchActions,
+          selectionMode: options.selectionMode,
           onOpenFile: options.onOpenFile,
         }),
       ),
@@ -157,6 +159,62 @@ function groupButton(host) {
 }
 
 console.log("[1] 工具分组与原始顺序");
+const branchMessages = [
+  { id: "q", role: "user", parts: [text("原问题")] },
+  { id: "a", role: "assistant", parts: [text("原回答")] },
+  { id: "q2", role: "user", parts: [text("追问")] },
+  { id: "a2", role: "assistant", parts: [text("最终回答")] },
+];
+
+await test("旧回答可分支和重生成，箭头独立切换，跨设备追问也有入口", async () => {
+  const events = [];
+  const view = await render([], {
+    messages: branchMessages,
+    onRetry: (id) => events.push(["retry", id]),
+    branchActions: {
+      positions: new Map([["a", { index: 0, count: 2 }], ["q2", { index: 1, count: 2 }]]),
+      fork: (id) => events.push(["fork", id]),
+      select: (id, direction) => events.push(["select", id, direction]),
+    },
+  });
+  try {
+    const buttons = (label) => [...view.host.querySelectorAll(`button[aria-label="${label}"]`)];
+    assert.equal(buttons("从此回答创建分支").length, 2);
+    assert.equal(buttons("重新生成").length, 2);
+    assert.deepEqual(buttons("上一个分支").map((button) => button.disabled), [true, false]);
+    assert.deepEqual(buttons("下一个分支").map((button) => button.disabled), [false, true]);
+    await act(async () => {
+      buttons("从此回答创建分支")[0].click();
+      buttons("重新生成")[0].click();
+      buttons("下一个分支")[0].click();
+      buttons("上一个分支")[1].click();
+    });
+    assert.deepEqual(events, [["fork", "a"], ["retry", "a"], ["select", "a", 1], ["select", "q2", -1]]);
+  } finally {
+    await view.cleanup();
+  }
+});
+
+await test("流式期间禁止切换和分支，多选导出隐藏所有分支操作", async () => {
+  for (const selectionMode of [false, true]) {
+    const view = await render([], {
+      messages: branchMessages,
+      status: selectionMode ? "ready" : "streaming",
+      canRetry: selectionMode,
+      selectionMode,
+      branchActions: { positions: new Map([["a", { index: 0, count: 2 }]]) },
+      onRetry() {},
+    });
+    try {
+      const buttons = [...view.host.querySelectorAll('button[aria-label*="分支"],button[aria-label="重新生成"]')];
+      if (selectionMode) assert.equal(buttons.length, 0);
+      else assert.ok(buttons.length === 4 && buttons.every((button) => button.disabled));
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
 await test("reasoning、step-start 和短评论不打断两个工具的折叠组", async () => {
   const view = await render([
     tool("readDocument", "a", { doc: "book:a" }),
