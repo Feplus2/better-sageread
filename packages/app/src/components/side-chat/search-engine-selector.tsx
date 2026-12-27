@@ -6,6 +6,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useWebAccess } from "@/services/deepseek-access";
 import { type SearchEngine, useWebSearchStore } from "@/store/web-search-store";
 import { Check, Globe } from "lucide-react";
 
@@ -29,7 +30,8 @@ const ENGINE_OPTIONS: { value: SearchEngine; label: string }[] = [
 
 /** 网络搜索引擎选择器：只显示已配置且启用的 provider */
 export function SearchEngineSelector() {
-  const { activeProvider, engine, enabledProviders, setActiveProvider, setEngine } = useWebSearchStore();
+  const { engine, setActiveProvider, setEngine } = useWebSearchStore();
+  const { active: activeProvider, providers: enabledProviders, toolsAvailable } = useWebAccess();
 
   const displayLabel =
     activeProvider === "builtin"
@@ -50,7 +52,9 @@ export function SearchEngineSelector() {
             </button>
           </DropdownMenuTrigger>
         </TooltipTrigger>
-        <TooltipContent side="bottom">选择网络搜索引擎</TooltipContent>
+        <TooltipContent side="bottom">
+          选择网页搜索引擎{toolsAvailable ? " · 搜图和读取网页由 DeepSeek 提供" : ""}
+        </TooltipContent>
       </Tooltip>
       <DropdownMenuContent align="start" className="min-w-32">
         {/* 内置引擎（始终可用） */}

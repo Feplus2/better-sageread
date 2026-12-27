@@ -1,8 +1,10 @@
+import { readWebImage } from "@/services/answer-image-service";
 import { readImageAttachment } from "@/services/attachment-service";
 import { useProviderStore } from "@/store/provider-store";
 import { tool } from "ai";
 import { z } from "zod";
 import { modelSupportsVision } from "../providers/vision-map";
+import { WEB_IMAGE_REF } from "../utils/answer-images";
 import { DEFAULT_TARGET_DATA_URL_CHARS, loadLocalImageAsDataUrl } from "../utils/local-image";
 import { getToolImageBudgetChars } from "../utils/tool-image-budget";
 import { collectImageTargets, imageEnvelope, isAbsoluteImagePath, readLocalImageBytes } from "./image-shared";
@@ -37,7 +39,7 @@ export const viewImagesTool = tool({
       .array(z.string().min(1))
       .max(MAX_VIEW_IMAGES)
       .optional()
-      .describe("聊天图片附件引用数组（attachment://…），最多 6 个"),
+      .describe("聊天图片附件（attachment://…）或搜图结果 imageRef（#sr-web-…）数组，最多 6 个"),
     maxEdge: z
       .number()
       .int()
@@ -88,7 +90,8 @@ export const viewImagesTool = tool({
       const target = targets[index];
       const ordinal = `第 ${index + 1}/${targets.length} 张：`;
       try {
-        if (target.kind === "ref") {
+        const webImage = WEB_IMAGE_REF.test(target.value);
+        if (target.kind === "ref" && !webImage) {
           const loaded = await readImageAttachment(target.value);
           if (!loaded) {
             failures.push(`${ordinal}${target.value}（附件不存在或已被清理）`);
@@ -106,12 +109,14 @@ export const viewImagesTool = tool({
           value.push({ type: "file", mediaType: loaded.mediaType, url: loaded.dataUrl });
           continue;
         }
-        if (!isAbsoluteImagePath(target.value)) {
+        if (!webImage && !isAbsoluteImagePath(target.value)) {
           failures.push(`${ordinal}${target.value}（需要绝对路径，不能传 Markdown 相对路径）`);
           continue;
         }
         const grant = imageGrants?.find((candidate) => candidate.path === target.value);
-        const bytes = await readLocalImageBytes(target.value, { roots: imageRoots, grant });
+        const bytes = webImage
+          ? await readWebImage(target.value)
+          : await readLocalImageBytes(target.value, { roots: imageRoots, grant });
         const loaded = await loadLocalImageAsDataUrl(bytes, {
           maxEdge,
           targetDataUrlChars: perImageChars,

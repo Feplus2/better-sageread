@@ -15,6 +15,7 @@ export interface DocRef {
 }
 
 export interface AgentDocScope {
+  illustrations?: boolean;
   scope: "reader" | "paper" | "central";
   currentId?: string;
   /** 用户划定的检索范围；缺省按角色回退（reader=current / paper=library / central=all）。 */
@@ -144,7 +145,11 @@ function isNotFoundError(error: unknown): boolean {
   return message.includes("enoent") || message.includes("no such file") || message.includes("os error 2");
 }
 
-async function readPaperDocMetadata(docId: string, onError?: DocMetadataErrorHandler): Promise<DocMetadata> {
+export async function readPaperDocMetadata(
+  docId: string,
+  markdown?: string,
+  onError?: DocMetadataErrorHandler,
+): Promise<DocMetadata> {
   let json: Record<string, unknown> = {};
   let frontmatter: PaperMetadata = {};
   try {
@@ -161,7 +166,7 @@ async function readPaperDocMetadata(docId: string, onError?: DocMetadataErrorHan
     if (!isNotFoundError(error)) onError?.(error);
   }
   try {
-    frontmatter = parsePaperMarkdown(await readPaperMarkdown(docId)).metadata;
+    frontmatter = parsePaperMarkdown(markdown ?? (await readPaperMarkdown(docId))).metadata;
   } catch (error) {
     if (!isNotFoundError(error)) onError?.(error);
   }
@@ -185,7 +190,7 @@ async function readPaperDocMetadata(docId: string, onError?: DocMetadataErrorHan
 }
 
 export async function readDocMetadata(doc: DocRef, onError?: DocMetadataErrorHandler): Promise<DocMetadata> {
-  if (doc.kind === "paper") return readPaperDocMetadata(doc.id, onError);
+  if (doc.kind === "paper") return readPaperDocMetadata(doc.id, undefined, onError);
   try {
     const metaPath = `${await docDir(doc.id)}/metadata.json`;
     if (!(await exists(metaPath))) return { raw: null };

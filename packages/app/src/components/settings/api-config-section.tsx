@@ -2,6 +2,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { useWebAccess } from "@/services/deepseek-access";
 import {
   buildRequestPathPreview,
   findCurrentEndpoint,
@@ -18,6 +19,8 @@ interface ApiConfigSectionProps {
 }
 
 export default function ApiConfigSection({ provider, onFieldsChange }: ApiConfigSectionProps) {
+  const web = useWebAccess();
+  const usingSearchKey = provider.provider === "deepseek" && web.official && !web.hasModelKey && web.hasSearchKey;
   const providerName = provider.name;
   const isCustomProvider = provider.provider.startsWith("custom-");
   const isLocal = isLocalEndpoint(provider.baseUrl);
@@ -81,11 +84,24 @@ export default function ApiConfigSection({ provider, onFieldsChange }: ApiConfig
           category="model-provider"
           secretKey={provider.provider}
           id="apiKey"
-          placeholder={isLocal ? "本地服务可留空" : "输入 API Key..."}
+          placeholder={
+            usingSearchKey ? "已复用网络搜索中的 Key，无需重复填写" : isLocal ? "本地服务可留空" : "输入 API Key..."
+          }
           className="h-8"
           onSaved={(value) => onFieldsChange({ apiKey: value })}
           onCleared={() => onFieldsChange({ apiKey: "" })}
         />
+        {provider.provider === "deepseek" && (
+          <p className="text-muted-foreground text-xs leading-relaxed">
+            {!web.official
+              ? "自定义模型地址与 DeepSeek 官方联网服务的 Key 分开管理。"
+              : usingSearchKey
+                ? "正在复用网络搜索中的官方 Key。此处可另填对话专用 Key。"
+                : web.hasSearchKey
+                  ? "已单独配置联网 Key。清除此处的 Key 后，对话将复用联网 Key。"
+                  : "官方 Key 同时可用于对话、搜索（含搜图）和网页读取。可在「网络搜索」中关闭联网服务或单独指定 Key。"}
+          </p>
+        )}
       </div>
 
       {hasPresetEndpoints && (

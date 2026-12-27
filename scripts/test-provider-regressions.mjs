@@ -724,14 +724,34 @@ await tencentFactoryCapture.options.fetch("https://unit.test/chat/completions", 
   body: JSON.stringify({ model: "hy4", messages: [] }),
 });
 const tencentUtilityBody = JSON.parse(globalThis.__providerHttpCalls.at(-1).init.body);
-check("轻量任务对恒思考 Hy4 降到 low 而不是发 disabled", tencentUtilityBody.reasoning_effort === "low" && tencentUtilityBody.thinking === undefined, tencentUtilityBody);
+check("轻量任务可关闭正式版 Hy4 思考", tencentUtilityBody.thinking?.type === "disabled" && tencentUtilityBody.reasoning_effort === undefined, tencentUtilityBody);
 const highPatch = chatReasoningBodyPatch("tencent", "https://tokenhub.tencentmaas.com/v1", "hy4", "high");
 const highBody = {};
 highPatch?.(highBody);
 const offPatch = chatReasoningBodyPatch("tencent", "https://tokenhub.tencentmaas.com/v1", "hy4", "off");
 const offBody = {};
 offPatch?.(offBody);
-check("Hy4 聊天档位支持 high 且 off 钳到 low", highBody.reasoning_effort === "high" && offBody.reasoning_effort === "low", { highBody, offBody });
+check("Hy4 原 high 设置仍开启思考，off 显式关闭", highBody.thinking?.type === "enabled" && offBody.thinking?.type === "disabled", { highBody, offBody });
+for (const [providerId, baseUrl, apiStyle, modelId, level, expectedField, expected] of [
+  ["qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-responses", "qwen4-max", "max", "reasoning", "xhigh"],
+  ["qwen", "https://dashscope.aliyuncs.com/compatible-mode/v1", "openai-chat", "qwen4-35b-a3b", "medium", "reasoning_effort", "high"],
+  ["doubao", "https://ark.cn-beijing.volces.com/api/v3", "openai-responses", "doubao-seed-2-2-turbo-261215", "off", "reasoning", "minimal"],
+  ["minimax", "https://api.minimax.cn/anthropic/v1", "anthropic-messages", "MiniMax-M4-Highspeed", "xhigh", "output_config", "xhigh"],
+  ["kimi", "https://api.moonshot.cn/anthropic/v1", "anthropic-messages", "kimi-k3.2-flash", "medium", "output_config", "medium"],
+  ["stepfun", "https://api.stepfun.com/v1", "openai-responses", "step-5", "off", "reasoning", "low"],
+  ["deepseek", "https://api.deepseek.com/anthropic/v1", "anthropic-messages", "deepseek-v4.1-flash-1214", "8192", "output_config", "high"],
+  ["zhipu", "https://open.bigmodel.cn/api/paas/v4", "openai-chat", "glm-5.4", "on", "reasoning_effort", "high"],
+  ["gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini", "gemini-helium", "xhigh", "generationConfig", "xhigh"],
+]) {
+  createProviderInstance({ providerId, apiKey:"test", baseUrl, modelId, apiStyle, reasoningLevelRef: () => level });
+  const capture = globalThis.__providerFactoryCaptures.at(-1);
+  const body = apiStyle === "gemini" ? { contents: [], generationConfig: { thinkingConfig: { includeThoughts: true } } } : { model:modelId };
+  await capture.options.fetch("https://unit.test", { method:"POST", body:JSON.stringify(body) });
+  const sent = JSON.parse(globalThis.__providerHttpCalls.at(-1).init.body);
+  const actual = sent[expectedField];
+  check(modelId + " " + apiStyle + " 发出正确档位", (actual?.effort ?? actual?.thinkingConfig?.thinkingLevel ?? actual) === expected &&
+    !("thinking_budget" in sent) && (providerId === "qwen" && apiStyle === "openai-chat" ? sent.enable_thinking === true : !("enable_thinking" in sent)) && (apiStyle !== "gemini" || actual.thinkingConfig.includeThoughts === true), sent);
+}
 
 console.log(`\n结果：${passed} passed, ${failed} failed`);
 if (failed > 0) process.exit(1);

@@ -17,7 +17,7 @@ import { WorkspaceChip } from "@/components/side-chat/workspace-chip";
 import { MindmapViewer } from "@/components/tools/mindmap-viewer";
 import { RagResultViewer } from "@/components/tools/rag-result-viewer";
 import { SciverseViewer } from "@/components/tools/sciverse-viewer";
-import { WebSearchViewer } from "@/components/tools/web-search-viewer";
+import { WebSearchViewer, WebToolViewer } from "@/components/tools/web-search-viewer";
 import { Button } from "@/components/ui/button";
 import { useAutoPreview } from "@/hooks/use-auto-preview";
 import { useChatState } from "@/hooks/use-chat-state";
@@ -271,6 +271,10 @@ function ChatPage() {
 
     if (toolType === TOOL_NAME_MAP.webSearch) {
       return <WebSearchViewer results={toolDetail.output.results} />;
+    }
+
+    if (toolType === TOOL_NAME_MAP.imageSearch || toolType === TOOL_NAME_MAP.webFetch) {
+      return <WebToolViewer output={toolDetail.output} imageSearch={toolType === TOOL_NAME_MAP.imageSearch} />;
     }
 
     if (toolType === TOOL_NAME_MAP.sciverseSearch) {

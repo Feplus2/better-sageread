@@ -121,8 +121,8 @@ const expression = `
   check("GPT-6.1 Terra 六档含 none/max", JSON.stringify(m.getReasoningOptions("gpt-6.1-terra")) === JSON.stringify(["none", "low", "medium", "high", "xhigh", "max"]), "https://developers.openai.com/api/docs/models/gpt-6.1-terra");
   check("GPT-6.1 Terra off→none", po("openai", "gpt-6.1-terra", "off")?.openai?.reasoningEffort === "none", "https://developers.openai.com/api/docs/models/gpt-6.1-terra");
   check("Gemini 4 Carbon 三档且 off→low", JSON.stringify(m.getReasoningOptions("gemini-4-carbon")) === JSON.stringify(["low", "medium", "high"]) && po("google", "gemini-4-carbon", "off")?.google?.thinkingConfig?.thinkingLevel === "low", "https://aistudio.google.com/docs/choosing-a-model");
-  check("Gemini 4 Hydrogen 四档含 xhigh", JSON.stringify(m.getReasoningOptions("gemini-4-hydrogen")) === JSON.stringify(["low", "medium", "high", "xhigh"]) && po("google", "gemini-4-hydrogen", "xhigh")?.google?.thinkingConfig?.thinkingLevel === "xhigh", "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-hydrogen/");
-  check("Gemini 4 Neon 四档含 xhigh", JSON.stringify(m.getReasoningOptions("gemini-4-neon")) === JSON.stringify(["low", "medium", "high", "xhigh"]) && po("google", "gemini-4-neon", "xhigh")?.google?.thinkingConfig?.thinkingLevel === "xhigh", "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/");
+  check("Gemini 4 Hydrogen 四档含 xhigh", JSON.stringify(m.getReasoningOptions("gemini-4-hydrogen")) === JSON.stringify(["low", "medium", "high", "xhigh"]) && po("google", "gemini-4-hydrogen", "xhigh") === undefined && m.modelReasoningLevel("gemini-4-hydrogen","xhigh") === "xhigh", "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-hydrogen/");
+  check("Gemini 4 Neon 四档含 xhigh", JSON.stringify(m.getReasoningOptions("gemini-4-neon")) === JSON.stringify(["low", "medium", "high", "xhigh"]) && po("google", "gemini-4-neon", "xhigh") === undefined && m.modelReasoningLevel("gemini-4-neon","xhigh") === "xhigh", "https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/");
   check("Qwen4-Max 档位 off/low/high/xhigh", JSON.stringify(m.getReasoningOptions("qwen4-max")) === JSON.stringify(["off", "low", "high", "xhigh"]), "https://help.aliyun.com/zh/model-studio/qwen4-max-preview");
   check("Qwen4 Chat off→enable_thinking false 且不带 effort", applyPatch(bp("custom", "https://dashscope.aliyuncs.com", "qwen4-max", "off")).enable_thinking === false && applyPatch(bp("custom", "https://dashscope.aliyuncs.com", "qwen4-max", "off")).reasoning_effort === undefined, "https://help.aliyun.com/zh/model-studio/deep-thinking");
   check("Qwen4 Chat xhigh→enable_thinking true + effort xhigh", applyPatch(bp("custom", "https://dashscope.aliyuncs.com", "qwen4-max", "xhigh")).enable_thinking === true && applyPatch(bp("custom", "https://dashscope.aliyuncs.com", "qwen4-max", "xhigh")).reasoning_effort === "xhigh" && applyPatch(bp("custom", "https://dashscope.aliyuncs.com", "qwen4-max", "xhigh")).thinking_budget === undefined, "https://help.aliyun.com/zh/model-studio/qwen4-max-preview");
@@ -145,6 +145,34 @@ const expression = `
   check("腾讯 Hy4 旧 low/high 请求归一为 disabled/enabled", applyPatch(bp("tencent", "https://tokenhub.tencentmaas.com/v1", "hy4", "low")).thinking?.type === "disabled" && applyPatch(bp("tencent", "https://tokenhub.tencentmaas.com/v1", "hy4", "high")).thinking?.type === "enabled", "0.5.0 Hy4 持久化档位升级兼容");
   check("Hy4 全别名 OpenRouter 旧 low→enabled false", ["tencent/hy4", "tencent/hy4-flash", "tencent/hy4-preview", "tencent/hunyuan-hy4-preview"].every((id) => po("openrouter", id, "low")?.openrouter?.reasoning?.enabled === false), "UI 与 OpenRouter 请求共用 low→off");
   check("Hy4 全别名 OpenRouter 旧 high→enabled true", ["tencent/hy4", "tencent/hy4-flash", "tencent/hy4-preview", "tencent/hunyuan-hy4-preview"].every((id) => po("openrouter", id, "high")?.openrouter?.reasoning?.enabled === true), "UI 与 OpenRouter 请求共用 high→on");
+
+  const eq = (actual, expected) => JSON.stringify(actual) === JSON.stringify(expected);
+  for (const id of ["hy4", "hy4-flash", "tencent/hy4.1-flash:tee"]) {
+    check(id + " 思考开关", eq(m.getReasoningOptions(id), ["off","on"]), "https://cloud.tencent.com/document/product/1823/131208");
+    check(id + " 兼容旧 high", applyPatch(bp("tencent", "https://tokenhub.tencentmaas.com/v1", id, "high")).thinking?.type === "enabled", "");
+    check(id + " 支持关闭", applyPatch(bp("tencent", "https://tokenhub.tencentmaas.com/v1", id, "off")).thinking?.type === "disabled", "");
+  }
+  for (const id of ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "kimi-k3.2-flash", "step-5", "MiniMax-M4-Highspeed"]) {
+    check(id + " 原生五档", eq(m.getReasoningOptions(id), ["low","medium","high","xhigh","max"]), "");
+  }
+  check("6.3 Astra Chat 最高 xhigh，Responses 仍可用 max", po("openai","gpt-6.3-astra","max","openai-chat")?.openai?.reasoningEffort === "xhigh" && po("openai","gpt-6.3-astra","max","openai-responses")?.openai?.reasoningEffort === "max", "");
+  check("K3.2 替换 K3 的前缀档位", applyPatch(m.anthropicThinkingBodyPatch("kimi", "", "kimi-k3.2-flash", "medium")).output_config?.effort === "medium", "");
+  check("Step 预览版保持三档", m.getReasoningOptions("step-5-preview").length === 3, "");
+  for (const id of ["deepseek-reasoner", "kimi-k2.7-code", "qvq-max", "glm-4.1v-thinking"]) {
+    check(id+" 恒开且无档，不透传遗留 off/on",
+      m.getReasoningOptions(id).length === 0 && m.modelReasoningLevel(id,"off") === "auto" &&
+      po("openrouter",id,"off") === undefined && bp("deepseek","https://api.deepseek.com",id,"off") === null &&
+      m.anthropicThinkingBodyPatch("custom", "", id, "on") === null, "");
+  }
+  check("MiniMax M4 Responses 五档", applyPatch(m.responsesReasoningBodyPatch("minimax", "", "minimax-m4", "xhigh")).reasoning?.effort === "xhigh", "");
+  check("Qwen4 关闭思考使用 none", applyPatch(m.responsesReasoningBodyPatch("qwen", "", "qwen4-max", "off")).reasoning?.effort === "none", "");
+  check("Qwen4 旧预算转原生档位", applyPatch(bp("qwen", "https://dashscope.aliyuncs.com", "qwen4-35b-a3b", "4096")).reasoning_effort === "low", "");
+  check("豆包 2.2 快照关闭思考", applyPatch(m.responsesReasoningBodyPatch("doubao", "", "doubao-seed-2-2-turbo-261215", "off")).reasoning?.effort === "minimal", "");
+  check("GLM 5.4 恒开三档", eq(m.getReasoningOptions("glm-5.4"),["low","high","max"]), "");
+  check("DeepSeek 新快照可关闭", eq(m.getReasoningOptions("deepseek/deepseek-v4.1-flash-1214:batch"),["off","low","high","max"]), "");
+  check("Gemini Helium 五档", eq(m.getReasoningOptions("gemini-helium"), ["minimal","low","medium","high","xhigh"]), "");
+  check("Gemini Neon 自动档不传参", po("gemini","gemini-4-neon","auto") === undefined, "");
+  check("Claude 5.6 无未适配档位", m.getReasoningTransport("claude-opus-5-6") === "auto" && m.getReasoningOptions("anthropic/claude-sonnet-5.6").length === 0, "");
 
   // 旧映射回归必须全部通过，不再用跳过开关掩盖历史缺口。
   check("GPT-5.2 off 应使用 none 地板", po("openai", "gpt-5.2", "off")?.openai?.reasoningEffort === "none", "https://developers.openai.com/api/docs/models/gpt-5.2");

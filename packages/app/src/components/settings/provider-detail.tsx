@@ -1,8 +1,10 @@
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
+import { effectiveModelKey } from "@/services/deepseek-access";
 import { fetchModelCatalog, filterChatModels } from "@/services/provider-service";
 import { useProviderStore } from "@/store/provider-store";
+import { useWebSearchStore } from "@/store/web-search-store";
 import { isLocalEndpoint } from "@/utils/provider-url";
 import { throttle } from "@/utils/throttle";
 import { ask } from "@tauri-apps/plugin-dialog";
@@ -28,6 +30,8 @@ export default function ProviderDetailSettings({ providerId, onBack }: ProviderD
   const inputRef = useRef<HTMLInputElement>(null);
 
   const provider = modelProviders.find((p) => p.provider === providerId);
+  const apiKey = useWebSearchStore((web) => effectiveModelKey(provider, web));
+  const needsKey = !!provider && !provider.active && !isLocalEndpoint(provider.baseUrl) && !apiKey;
   const isCustomProvider = providerId.startsWith("custom-");
 
   useEffect(() => {
@@ -175,7 +179,7 @@ export default function ProviderDetailSettings({ providerId, onBack }: ProviderD
       const catalog = await fetchModelCatalog(
         {
           ...provider,
-          apiKey: provider.apiKey,
+          apiKey,
           baseUrl: provider.baseUrl,
         },
         selectedModel?.providerId === providerId ? selectedModel.modelId : undefined,
@@ -308,8 +312,6 @@ export default function ProviderDetailSettings({ providerId, onBack }: ProviderD
         <div className="flex items-center gap-2">
           <div
             onClick={() => {
-              const needsKey =
-                provider && !provider.active && !isLocalEndpoint(provider.baseUrl) && !provider.apiKey?.trim();
               if (needsKey && provider) {
                 toast.info("请先填写 API Key", { description: `在下方填写 API Key 后再启用「${provider.name}」` });
               }
@@ -317,14 +319,8 @@ export default function ProviderDetailSettings({ providerId, onBack }: ProviderD
           >
             <Switch
               checked={provider?.active ?? true}
-              disabled={
-                !!provider && !provider.active && !isLocalEndpoint(provider.baseUrl) && !provider.apiKey?.trim()
-              }
-              className={
-                provider && !provider.active && !isLocalEndpoint(provider.baseUrl) && !provider.apiKey?.trim()
-                  ? "pointer-events-none"
-                  : undefined
-              }
+              disabled={needsKey}
+              className={needsKey ? "pointer-events-none" : undefined}
               onCheckedChange={(checked) => handleFieldChange("active", checked)}
             />
           </div>

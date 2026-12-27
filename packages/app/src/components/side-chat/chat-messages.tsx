@@ -1,9 +1,12 @@
+import { formatAnswerImages } from "@/ai/utils/answer-images";
 import { ChangedFilesDisclosure } from "@/components/file-workspace/changed-files-disclosure";
+import { createAnswerImageRenderer } from "@/components/markdown/answer-image";
 import { CitationMapContext, getStableCitationMap } from "@/components/markdown/citation-source";
 import { ImagePreviewOverlay } from "@/components/media/image-interactions";
 import { ChatContainerContent, ChatContainerScrollAnchor } from "@/components/prompt-kit/chat-container";
 import { ChatNavBridgeContext } from "@/components/prompt-kit/chat-nav-bridge";
 import { LocalFileLinkContext } from "@/components/prompt-kit/local-file-anchor";
+import { AnswerImagesContext } from "@/components/prompt-kit/markdown";
 import { Message, MessageAction, MessageActions, MessageContent } from "@/components/prompt-kit/message";
 import { Reasoning, ReasoningContent, ReasoningTrigger } from "@/components/prompt-kit/reasoning";
 import { Tool } from "@/components/prompt-kit/tool";
@@ -58,6 +61,10 @@ export const TOOL_NAME_MAP: Record<string, string> = {
   mindmap: "思维导图",
   getSkills: "技能查询",
   webSearch: "网络搜索",
+  webFetch: "读取网页",
+  imageSearch: "图片搜索",
+  readImage: "查看图片",
+  viewImages: "批量看图",
   sciverseSearch: "科研搜索",
   getPaperToc: "论文目录",
   readPaperSection: "阅读小节",
@@ -377,7 +384,11 @@ const ToolCallGroup = memo(function ToolCallGroup({
   }, [active]);
   const names = Array.from(
     new Set(
-      toolParts.map((p) => TOOL_NAME_MAP[String(p.type).replace(/^tool-/, "")] ?? String(p.type).replace(/^tool-/, "")),
+      toolParts.map((p) => {
+        const type = String(p.type).replace(/^tool-/, "");
+        const name = type === "useTool" ? (p.input?.tool ?? type) : type;
+        return TOOL_NAME_MAP[name] ?? name;
+      }),
     ),
   );
   // 摘要参数：首个工具的首个字符串入参截断（query/command/path 类）
@@ -386,6 +397,9 @@ const ToolCallGroup = memo(function ToolCallGroup({
     ? (Object.values(firstInput).find((v) => typeof v === "string" && v.trim()) ?? "")
     : "";
   const digest = String(digestEntry).replace(/\s+/g, " ").slice(0, 40);
+  const summary = running
+    ? `正在调用 ${toolParts.length} 个工具（${names.join("、")}…）`
+    : `已调用 ${toolParts.length} 个工具（${names.join("、")}）`;
 
   return (
     <div className="w-full">
@@ -403,12 +417,10 @@ const ToolCallGroup = memo(function ToolCallGroup({
         ) : (
           <Check className="size-3.5 shrink-0 text-neutral-400" />
         )}
-        <span className="shrink-0">
-          {running
-            ? `正在调用 ${toolParts.length} 个工具（${names.join("、")}…）`
-            : `已调用 ${toolParts.length} 个工具（${names.join("、")}）`}
+        <span className="min-w-0 flex-1 truncate" title={summary}>
+          {summary}
+          {digest && <span className="ml-2 text-neutral-400">{digest}</span>}
         </span>
-        {digest && <span className="min-w-0 flex-1 truncate text-neutral-400">{digest}</span>}
         <ChevronDown className={cn("size-3.5 shrink-0 text-neutral-400 transition-transform", open && "rotate-180")} />
       </button>
       {open && (
@@ -853,7 +865,9 @@ function ChatMessagesComponent({
     return (
       <CitationMapContext.Provider value={citationMap}>
         <div className="flex flex-col gap-1" data-message-id={messageId}>
-          {elements}
+          <AnswerImagesContext.Provider value={isAssistant ? createAnswerImageRenderer(parts) : null}>
+            {elements}
+          </AnswerImagesContext.Provider>
           {isAssistant && messageId && onOpenFile && !selectionMode && (
             <ChangedFilesDisclosure message={{ id: messageId, parts }} onOpenFile={onOpenFile} />
           )}
@@ -958,7 +972,12 @@ function ChatMessagesComponent({
                                 const textContent = message.parts
                                   .map((part: any) => (part.type === "text" ? part.text : ""))
                                   .join("");
-                                handleCopy(message.id, textContent);
+                                handleCopy(
+                                  message.id,
+                                  message.role === "assistant"
+                                    ? formatAnswerImages(textContent, message.parts)
+                                    : textContent,
+                                );
                               }}
                             >
                               {copiedMessageIds.has(message.id) ? <Check size={10} /> : <Copy size={10} />}
@@ -1115,7 +1134,12 @@ function ChatMessagesComponent({
                               const textContent = message.parts
                                 .map((part: any) => (part.type === "text" ? part.text : ""))
                                 .join("");
-                              handleCopy(message.id, textContent);
+                              handleCopy(
+                                message.id,
+                                message.role === "assistant"
+                                  ? formatAnswerImages(textContent, message.parts)
+                                  : textContent,
+                              );
                             }}
                           >
                             {copiedMessageIds.has(message.id) ? <Check size={12} /> : <Copy size={12} />}

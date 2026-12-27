@@ -25,6 +25,8 @@ export interface DocImageFs {
 }
 
 export interface DocImageContext {
+  /** 只收集本次窗口实际解析的图，原文自带的绝对路径和外链不视为获准资源。 */
+  onResolved?: (absolutePath: string) => void;
   kind: DocRef["kind"];
   /** {appData}/books/<docId>（论文与书籍同根） */
   docDir: string;
@@ -199,7 +201,10 @@ async function collectResolvedRefs(text: string, ctx: DocImageContext, fs: DocIm
         absolute = null;
       }
     }
-    if (absolute) resolved.set(key, absolute);
+    if (absolute) {
+      resolved.set(key, absolute);
+      ctx.onResolved?.(absolute);
+    }
   }
   return resolved;
 }

@@ -1,5 +1,5 @@
 /**
- * J2：模型多模态（图片）能力表 —— 纯静态枚举（2026-08-27 定稿，最近更新 2026-11-28）。
+ * J2：模型多模态（图片）能力表 —— 纯静态枚举（2026-08-27 定稿，最近更新 2026-12-27）。
  *
  * 范围（用户裁定）：**能生成文本的聊天模型**——只回答"text-to-text 还是 any-to-text
  * （含图片输入）"；图像/视频生成、语音系不在本表范围。
@@ -27,6 +27,7 @@
  */
 import { createMapRuntime } from "./maps/map-runtime";
 import bundledVisionMap from "./maps/vision-map.json";
+import { modelSlug, stripModelDate } from "./model-slug";
 
 export const VISION_NAME_RE = /vision|-vl|vlm|omni|multimodal|4v\b|\.?\d+v\b/;
 // ↑ 不参与能力判定（本表已无规则层）——仅 factory.ts 的 DeepSeek 适配器分派在用，
@@ -58,9 +59,8 @@ export function adoptRemoteVisionMap(raw: unknown): boolean {
 const CAPABILITY_VARIES_BY_SNAPSHOT = new Set(["qwen3.7-max"]);
 
 function canonicalSlug(modelId: string): string[] {
-  let slug = modelId.toLowerCase();
-  if (slug.includes("/")) slug = slug.slice(slug.indexOf("/") + 1);
-  const stripped = slug.replace(/-(\d{4}-\d{2}-\d{2}|\d{8}|\d{6})$/, "");
+  const slug = modelSlug(modelId);
+  const stripped = stripModelDate(slug);
   if (CAPABILITY_VARIES_BY_SNAPSHOT.has(stripped)) return [slug];
   return stripped === slug ? [slug] : [slug, stripped];
 }

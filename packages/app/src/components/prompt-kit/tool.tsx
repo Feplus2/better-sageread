@@ -38,6 +38,11 @@ const Tool = ({ toolPart, defaultOpen = false, className, onViewDetail, isChatPa
     effectiveType === TOOL_NAME_MAP.ragContext ||
     effectiveType === TOOL_NAME_MAP.ragToc;
   const isWebSearch = effectiveType === TOOL_NAME_MAP.webSearch;
+  const isWebFetch = effectiveType === TOOL_NAME_MAP.webFetch;
+  const isImageSearch = effectiveType === TOOL_NAME_MAP.imageSearch;
+  const hasWebDetail =
+    (isWebFetch && !!(output?.results as { content?: string })?.content) ||
+    (isImageSearch && Array.isArray(output?.results));
   const isSciverse = effectiveType === TOOL_NAME_MAP.sciverseSearch;
   const isGetSkillsTool = effectiveType === TOOL_NAME_MAP.getSkills;
   const isWriteFile = effectiveType === TOOL_NAME_MAP.writeFile;
@@ -203,7 +208,7 @@ const Tool = ({ toolPart, defaultOpen = false, className, onViewDetail, isChatPa
                     <TooltipContent side="bottom">查看详情</TooltipContent>
                   </Tooltip>
                 )}
-                {(isWebSearch || isSciverse) && state === "output-available" && onViewDetail && (
+                {(isWebSearch || isSciverse || hasWebDetail) && state === "output-available" && onViewDetail && (
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <div
@@ -236,18 +241,12 @@ const Tool = ({ toolPart, defaultOpen = false, className, onViewDetail, isChatPa
                 )}
                 {!isMindmap && !isRagTool && !isGetSkillsTool && state === "output-available" && (
                   <span className="text-muted-foreground text-sm">
-                    {String(
-                      Array.isArray(output?.results) ? output.results.length : output?.results ? 1 : 0,
-                    )}{" "}
-                    results
+                    {String(Array.isArray(output?.results) ? output.results.length : output?.results ? 1 : 0)} results
                   </span>
                 )}
                 {isRagTool && state === "output-available" && (
                   <span className="text-muted-foreground text-sm">
-                    {String(
-                      Array.isArray(output?.results) ? output.results.length : output?.results ? 1 : 0,
-                    )}{" "}
-                    results
+                    {String(Array.isArray(output?.results) ? output.results.length : output?.results ? 1 : 0)} results
                   </span>
                 )}
                 {state !== "output-available" && getStateBadge()}

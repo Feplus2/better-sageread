@@ -1,5 +1,6 @@
 import { buildPrompt } from "@/constants/prompt";
 import type { ChatContext } from "@/hooks/use-chat-state";
+import { cacheCitedWebImages } from "@/services/answer-image-service";
 import { compressDroppedIntoSummary } from "@/services/conversation-summary-service";
 import { getLiveReadingPosition } from "@/services/reading-position/live-position";
 import {
@@ -11,6 +12,7 @@ import { composeDynamicTail } from "@/services/time-awareness";
 import { useChatSettingsStore } from "@/store/chat-settings-store";
 import { useProviderStore } from "@/store/provider-store";
 import { resolveRequestTaskWorkspaceRoot } from "@/store/task-workspace-store";
+import { useWebSearchStore } from "@/store/web-search-store";
 import type { UIMessage } from "@ai-sdk/react";
 import {
   type ChatRequestOptions,
@@ -25,12 +27,14 @@ import {
 } from "ai";
 import { toast } from "sonner";
 import { getMcpToolsForScope } from "./mcp/mcp-manager";
+import { buildIllustrationGuide } from "./prompts/illustrations";
 import { resolveContextBudget, resolveMaxOutputTokens } from "./providers/context-window";
 import { withResponsesProviderOptions } from "./providers/factory";
 import { wrapToolsForNativeImages } from "./providers/native-tool-output";
 import { resolveProviderProtocol, supportsNativeToolImages } from "./providers/protocol";
 import { chatReasoningProviderOptions } from "./providers/reasoning-map";
 import { modelSupportsVision } from "./providers/vision-map";
+import { latestImageAttachments } from "./tools/deepseek-web";
 import { getDocumentToolMode } from "./tools/document/mode";
 import { buildLazyToolset, buildToolDirectoryBoard, shouldUseDirectoryMode } from "./tools/lazy-toolset";
 import { getToolsForScope } from "./tools/registry";
@@ -238,9 +242,12 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
     }
 
     // P1：包装安全守卫——写/执行/外发类工具按安全模式弹确认卡（界外判定在 Rust 侧；mcp_ 前缀工具同样受门控）
+    const desktopWebTools = useWebSearchStore.getState().desktopWebTools;
+    const imageAttachments = desktopWebTools ? latestImageAttachments(options.messages) : [];
     const guardedTools = wrapToolsWithGuard(
       {
         ...getToolsForScope(agentScope, {
+          imageAttachments,
           bookId: activeBookId,
           paperId: activeBookId,
           retrievalScope: chatContext?.retrievalScope,
@@ -312,7 +319,11 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
     // 动态段顺序：【当前阅读位置】（翻页变）→【当前时间】（每轮必变）。
     // 当前时间必须压在 system prompt 最尾部：这样它前面的所有段（含阅读位置）保持逐字节稳定，
     // 每轮只击穿这一段，前缀缓存命中最大化；位置段为空/降级时也仍要注入当前时间。
-    const dynamicTail = composeDynamicTail(dynamicSection);
+    const attachmentHint =
+      guardedTools.imageSearch && imageAttachments.length
+        ? `本轮有 ${imageAttachments.length} 张图片附件。仅当用户要求反向搜图时，按图片出现顺序使用 attachmentIndex，不要把图片数据写进工具参数。`
+        : "";
+    const dynamicTail = composeDynamicTail([dynamicSection, attachmentHint].filter(Boolean).join("\n\n"));
     const directoryBoard = directoryMode ? `\n\n${buildToolDirectoryBoard(guardedTools)}` : "";
     const systemPrompt =
       (await buildPrompt(chatContext)) +
@@ -320,6 +331,8 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
       // 工作区根 + 文件即记忆（memory.md）：三 scope 统一在此注入，按 scope 解析生效根
       (await loadWorkspaceSection(agentScope, workspaceRoot)) +
       (await loadMemorySection(agentScope, workspaceRoot)) +
+      // 在长工具目录之后提示模型如何判断本轮是否需要插图。不要改写用户的问题。
+      (desktopWebTools ? buildIllustrationGuide(visionOk, guardedTools) : "") +
       // 前情摘要已挪到切点 user 消息（见 messagesForModel）；systemPrompt 保持与摘要无关的静态前缀
       (dynamicTail ? `\n\n${dynamicTail}` : "");
 
@@ -329,7 +342,7 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
     const providerOptions = sel
       ? withResponsesProviderOptions(
           sel.providerId,
-          chatReasoningProviderOptions(sel.providerId, sel.modelId, reasoningLevel),
+          chatReasoningProviderOptions(sel.providerId, sel.modelId, reasoningLevel, providerProtocol),
         )
       : undefined;
 
@@ -359,6 +372,9 @@ export class CustomChatTransport implements ChatTransport<UIMessage> {
     });
 
     return result.toUIMessageStream({
+      onEnd: ({ responseMessage }) => {
+        if (desktopWebTools && guardedTools.imageSearch) cacheCitedWebImages(responseMessage.parts);
+      },
       onError: (error) => {
         console.log("error", error);
         if (error == null) {

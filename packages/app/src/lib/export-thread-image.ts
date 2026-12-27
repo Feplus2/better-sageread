@@ -1,3 +1,5 @@
+import { formatAnswerImages } from "@/ai/utils/answer-images";
+import { messagesWithExportImages } from "@/services/answer-image-service";
 import type { Thread } from "@/types/thread";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeFile } from "@tauri-apps/plugin-fs";
@@ -27,15 +29,31 @@ export async function renderMessagesToPngBlob(
   const container = document.createElement("div");
   // 容器内联 body 等价样式（EXPORT_HTML_CSS 里的 body 选择器对 div 不生效）
   container.style.cssText = `width:${RENDER_WIDTH}px;background:#f5f1e8;color:#3a3226;font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.7;padding:32px 16px;`;
-  container.innerHTML = `<style>${EXPORT_HTML_CSS}</style><div class="container">${buildExportHeaderHtml({
+  // template 在插入文档前不会请求图片。先清理外链，避免导出触发第三方请求。
+  const template = document.createElement("template");
+  template.innerHTML = `<div class="container">${buildExportHeaderHtml({
     title: meta.title,
     bookTitle: meta.bookTitle,
     messageCount: messages.length,
-  })}<main>${buildMessagesHtml(messages)}</main></div>`;
+  })}<main>${buildMessagesHtml(await messagesWithExportImages(messages))}</main></div>`;
+  for (const node of template.content.querySelectorAll(
+    "style,link,script,svg,audio,video,source,object,embed,iframe,base,meta",
+  ))
+    node.remove();
+  for (const node of template.content.querySelectorAll("[style]")) node.removeAttribute("style");
+  for (const image of template.content.querySelectorAll("img")) {
+    image.removeAttribute("srcset");
+    if (!/^data:image\/(png|jpe?g|webp|gif|bmp|avif);base64,/i.test(image.getAttribute("src") ?? ""))
+      image.replaceWith(image.alt);
+  }
+  const style = document.createElement("style");
+  style.textContent = EXPORT_HTML_CSS;
+  container.append(style, template.content);
   offscreen.appendChild(container);
   document.body.appendChild(offscreen);
 
   try {
+    await Promise.all(Array.from(container.querySelectorAll("img"), (img) => img.decode().catch(() => {})));
     // 高度超限：从尾部移除消息直到放得下，再补截断提示
     if (container.offsetHeight > MAX_HEIGHT) {
       const messageEls = Array.from(container.querySelectorAll(".message"));
@@ -136,7 +154,8 @@ function collectBlocks(message: UIMessage, ctx: CanvasRenderingContext2D): DrawB
   const flushText = () => {
     const text = textBuffer.trim();
     if (text) {
-      blocks.push({ kind: "text", lines: wrapText(ctx, text, BUBBLE_MAX_WIDTH - BUBBLE_PADDING_X * 2) });
+      const value = message.role === "assistant" ? formatAnswerImages(text, parts) : text;
+      blocks.push({ kind: "text", lines: wrapText(ctx, value, BUBBLE_MAX_WIDTH - BUBBLE_PADDING_X * 2) });
     }
     textBuffer = "";
   };

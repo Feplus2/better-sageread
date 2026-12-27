@@ -17,6 +17,7 @@
  */
 import { estimateMessagesTokens } from "@/ai/utils/token-estimator";
 import type { UIMessage } from "@ai-sdk/react";
+import { modelSlug, stripModelDate } from "./model-slug";
 
 /**
  * 未知模型的默认窗口：现代 Agent 模型基本 1M 标配（用户 2026-10-23 拍板）。
@@ -39,31 +40,35 @@ export const RECENT_MESSAGE_FLOOR = 10;
 /** 模型家族 → 窗口（保守值；精确值优先取模型列表接口返回的 contextWindow） */
 const FAMILY_WINDOWS: Array<{ pattern: RegExp; window: number; label: string }> = [
   { pattern: /^gemini/, window: 1_048_576, label: "gemini" },
+  { pattern: /^gpt-6\.(1-terra|2-(astra|sol|cyber)|3-astra)/, window: 1_050_000, label: "gpt-6.1+" },
   { pattern: /^(gpt-5|gpt-6|o[1-9])/, window: 400_000, label: "openai-gpt5+" },
   { pattern: /^gpt-4\.1/, window: 1_000_000, label: "gpt-4.1" },
   { pattern: /^gpt-4/, window: 128_000, label: "gpt-4" },
+  { pattern: /^claude-((opus|sonnet)-5[.-]6|(fable|mythos)-5[.-]2)/, window: 1_000_000, label: "claude-5.6" },
   { pattern: /^claude/, window: 200_000, label: "claude" },
   { pattern: /^grok/, window: 256_000, label: "grok" },
   // DeepSeek 官方 /models 实测 context_window=1048576（2026-10-22，deepseek-flash/v4-pro）
   { pattern: /^deepseek/, window: 1_048_576, label: "deepseek" },
   { pattern: /^kimi-k3/, window: 1_048_576, label: "kimi-k3" },
   { pattern: /^kimi/, window: 262_144, label: "kimi" },
+  { pattern: /^glm-5\.4/, window: 1_000_000, label: "glm-5.4" },
   { pattern: /^glm-5/, window: 204_800, label: "glm-5" },
   { pattern: /^glm/, window: 131_072, label: "glm" },
-  { pattern: /^minimax-m3/, window: 1_000_000, label: "minimax-m3" },
+  { pattern: /^minimax-m[34]/, window: 1_000_000, label: "minimax-m3/m4" },
   { pattern: /^minimax/, window: 204_800, label: "minimax" },
   { pattern: /^mimo/, window: 262_144, label: "mimo" },
   { pattern: /^step-3/, window: 262_144, label: "step-3" },
   { pattern: /^step-5/, window: 1_000_000, label: "step-5" },
+  { pattern: /^hy4(?:\.1)?(?:-flash)?$/, window: 1_024_000, label: "hy4" },
+  { pattern: /^qwen4-(max|35b-a3b)/, window: 1_000_000, label: "qwen4" },
   { pattern: /^qwen/, window: 131_072, label: "qwen" },
+  { pattern: /^doubao-seed-2[.-]2-turbo/, window: 1_024_000, label: "doubao-seed-2.2" },
   { pattern: /^doubao/, window: 262_144, label: "doubao" },
 ];
 
 /** 身份归一：去 provider/ 前缀与日期快照后缀（与 vision-map/reasoning-map 同口径） */
 export function canonicalModelSlug(modelId: string): string {
-  let slug = (modelId ?? "").toLowerCase();
-  if (slug.includes("/")) slug = slug.slice(slug.indexOf("/") + 1);
-  return slug.replace(/-(\d{4}-\d{2}-\d{2}|\d{8}|\d{6})$/, "");
+  return stripModelDate(modelSlug(modelId ?? ""));
 }
 
 /** 解析模型窗口：显式值 > 家族表 > 默认保守值 */

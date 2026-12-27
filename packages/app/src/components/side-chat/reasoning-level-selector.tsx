@@ -1,8 +1,9 @@
+import { resolveProviderProtocol } from "@/ai/providers/protocol";
 import {
-  clampReasoningLevel,
   getMaxBudget,
   getReasoningOptions,
   getReasoningTransport,
+  modelReasoningLevel,
   reasoningLevelLabel,
 } from "@/ai/providers/reasoning-map";
 import {
@@ -13,10 +14,9 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Slider } from "@/components/ui/slider";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { useProviderStore } from "@/store/provider-store";
 import { useChatSettingsStore } from "@/store/chat-settings-store";
+import { useProviderStore } from "@/store/provider-store";
 import { Check, Gauge } from "lucide-react";
-import { useMemo } from "react";
 
 /**
  * 思考强度选择器（枚举制 + 三形态，2026-08-28）：
@@ -30,12 +30,17 @@ import { useMemo } from "react";
 export function ReasoningLevelSelector() {
   const { reasoningLevel, setReasoningLevel } = useChatSettingsStore();
   const selectedModel = useProviderStore((s) => s.selectedModel);
-
+  const provider = useProviderStore((s) => s.modelProviders.find((p) => p.provider === selectedModel?.providerId));
+  const protocol =
+    selectedModel &&
+    resolveProviderProtocol({
+      providerId: selectedModel.providerId,
+      baseUrl: provider?.baseUrl,
+      modelId: selectedModel.modelId,
+      apiStyle: provider?.apiStyle,
+    });
   const transport = getReasoningTransport(selectedModel?.modelId);
-  const options = useMemo(
-    () => getReasoningOptions(selectedModel?.modelId),
-    [selectedModel?.modelId],
-  );
+  const options = getReasoningOptions(selectedModel?.modelId, protocol ?? undefined);
   const maxBudget = getMaxBudget(selectedModel?.modelId);
 
   // auto：只显示"自动"标记，不可选（不下发参数 = 模型默认行为）
@@ -71,9 +76,7 @@ export function ReasoningLevelSelector() {
                 className="flex h-8 cursor-pointer items-center gap-1 rounded-full border border-neutral-200 px-2 text-neutral-600 transition-colors hover:bg-accent hover:text-accent-foreground dark:border-neutral-600 dark:text-neutral-300 dark:hover:text-accent-foreground"
               >
                 <Gauge className="size-4" />
-                <span className="text-xs">
-                  {current === 0 ? "关闭" : `${current}`}
-                </span>
+                <span className="text-xs">{current === 0 ? "关闭" : `${current}`}</span>
               </button>
             </DropdownMenuTrigger>
           </TooltipTrigger>
@@ -107,7 +110,7 @@ export function ReasoningLevelSelector() {
 
   // 存量档位显示钳制（审计 P2-5）：persist 值不在当前型号原生档位时，显示与勾选跟随钳制后的
   // 最近合法档（发送路径在 reasoning-map 已同样钳制，两端一致）；用户点选即写回合法值
-  const displayLevel = clampReasoningLevel(options, reasoningLevel);
+  const displayLevel = modelReasoningLevel(selectedModel?.modelId ?? "", reasoningLevel, protocol ?? undefined);
 
   return (
     <DropdownMenu>

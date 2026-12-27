@@ -1,4 +1,11 @@
-import { type AgentDocScope, assertDocInRetrievalScope, resolveDocRef } from "@/ai/tools/document/shared";
+import { isLocalRelativeImageRef, joinImagePath } from "@/ai/tools/document/image-paths";
+import {
+  type AgentDocScope,
+  assertDocInRetrievalScope,
+  readPaperDocMetadata,
+  resolveDocRef,
+} from "@/ai/tools/document/shared";
+import { libraryImageRefs } from "@/ai/utils/answer-images";
 import { appDataDir } from "@tauri-apps/api/path";
 import { tool } from "ai";
 import { z } from "zod";
@@ -168,7 +175,8 @@ message 会报告游离图注数（有编号文本但附近没有图片，可能
     }),
     execute: async ({ reasoning, doc }: { reasoning: string; doc?: string }) => {
       const resolvedPaperId = resolvePaperExtraDoc(doc, paperId, scopeCtx);
-      const baseDir = (await appDataDir()).replace(/\\/g, "/");
+      const baseDir = (await appDataDir()).replace(/\\/g, "/").replace(/\/+$/, "");
+      const paperDir = `${baseDir}/books/${resolvedPaperId}`;
       const markdown = await readPaperMarkdown(resolvedPaperId);
       const lines = markdown.split("\n");
 
@@ -203,7 +211,9 @@ message 会报告游离图注数（有编号文本但附近没有图片，可能
         // biome-ignore lint/suspicious/noAssignInExpressions: 正则迭代惯用法
         while ((m = imgRe.exec(line)) !== null) {
           const src = m[2];
-          if (!/(^|\/)images\//.test(src)) continue;
+          if (!isLocalRelativeImageRef(src) || !/(^|\/)images\//.test(src)) continue;
+          const path = joinImagePath(paperDir, src);
+          if (!path?.startsWith(`${paperDir}/`)) continue;
           if (figures.length >= MAX_FIGURES) {
             truncated = true;
             break;
@@ -229,7 +239,7 @@ message 会报告游离图注数（有编号文本但附近没有图片，可能
           }
           figures.push({
             image: src,
-            image_path: `${baseDir}/books/${resolvedPaperId}/${src}`,
+            image_path: path,
             caption,
             captionFrom,
             section: lastHeading,
@@ -249,6 +259,19 @@ message 会报告游离图注数（有编号文本但附近没有图片，可能
         total: figures.length,
         truncated,
         figures,
+        ...(scopeCtx?.illustrations && figures.length
+          ? {
+              doc: {
+                ref: `paper:${resolvedPaperId}`,
+                title: (await readPaperDocMetadata(resolvedPaperId, markdown)).title ?? null,
+              },
+              answerImages: libraryImageRefs(
+                baseDir,
+                resolvedPaperId,
+                figures.map((f) => f.image_path),
+              ),
+            }
+          : {}),
         orphanCaptions,
         message:
           figures.length === 0

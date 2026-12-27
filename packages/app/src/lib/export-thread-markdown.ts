@@ -1,3 +1,5 @@
+import { formatAnswerImages } from "@/ai/utils/answer-images";
+import { messagesWithExportImages } from "@/services/answer-image-service";
 import { getBookById } from "@/services/book-service";
 import type { Thread } from "@/types/thread";
 import { save } from "@tauri-apps/plugin-dialog";
@@ -61,7 +63,8 @@ export function renderMessageMarkdown(message: UIMessage): string {
   }
 
   flushText();
-  return blocks.join("\n\n");
+  const markdown = blocks.join("\n\n");
+  return message.role === "assistant" ? formatAnswerImages(markdown, parts) : markdown;
 }
 
 /**
@@ -105,7 +108,6 @@ export async function exportMessagesToMarkdown(messages: UIMessage[], meta: Expo
     }
 
     const bookTitle = await resolveBookTitle(meta.bookId);
-    const markdown = buildThreadMarkdown(exportable, { title: meta.title, bookTitle });
 
     const path = await save({
       defaultPath: `${toSafeFileName(meta.title)}.md`,
@@ -122,6 +124,7 @@ export async function exportMessagesToMarkdown(messages: UIMessage[], meta: Expo
       return false;
     }
 
+    const markdown = buildThreadMarkdown(await messagesWithExportImages(exportable), { title: meta.title, bookTitle });
     await writeTextFile(path, markdown);
     toast.success(meta.successText ?? "对话导出成功");
     return true;

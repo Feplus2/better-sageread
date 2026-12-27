@@ -24,9 +24,10 @@ const PAPER_B = "paper-b";
 const BOOK = "book-a";
 mkdirSync(join(fixtureApp, "books", PAPER_A, "images"), { recursive: true });
 mkdirSync(join(fixtureApp, "books", PAPER_B, "images"), { recursive: true });
+writeFileSync(join(fixtureApp, "books", PAPER_A, "metadata.json"), JSON.stringify({title:"Paper A"}));
 writeFileSync(
   join(fixtureApp, "books", PAPER_A, "paper.md"),
-  "---\ntitle: Paper A\n---\n# Methods\n![Figure 1](images/fig-a.png)\nFigure 1. Alpha figure\n# References\n[1] Alpha citation\n",
+  "---\ntitle: Paper A\n---\n# Methods\n![Figure 1](./images/fig-a.png)\nFigure 1. Alpha figure\n![外链](https://example.com/images/another.png)\n![越界](../other/images/no.png)\n# References\n[1] Alpha citation\n",
 );
 writeFileSync(
   join(fixtureApp, "books", PAPER_B, "paper.md"),
@@ -57,6 +58,7 @@ const centralNames = [
   "manageSyncTool",
   "manageTagsTool",
   "manageThreadsTool",
+  "presentTool",
   "processPaperTool",
   "runCommandTool",
   "searchFilesTool",
@@ -128,6 +130,7 @@ const STUBS = {
     removeItem: async () => {},
   };`,
   "@/utils/mobile": "export const isMobile = false;",
+  "@/services/attachment-service": "export const readImageAttachment = async () => null;",
   "@/store/library-store": `export const useLibraryStore = {
     getState: () => ({ booksWithStatus: [] }),
   };`,
@@ -171,6 +174,8 @@ writeFileSync(
   entry,
   [
     `export * as registry from "${tsPath(join(src, "ai/tools/registry.ts"))}";`,
+    `export { useWebSearchStore as web } from "${tsPath(join(src, "store/web-search-store.ts"))}";`,
+    `export { useProviderStore as providers } from "${tsPath(join(src, "store/provider-store.ts"))}";`,
     `export * as paperExtras from "${tsPath(join(src, "ai/tools/paper/paper-extras.ts"))}";`,
     `export * as scopeConstants from "${tsPath(join(src, "constants/retrieval-scope.ts"))}";`,
     `export { resolveRetrievalScope, isDocInRetrievalScope } from "${tsPath(join(src, "ai/tools/document/shared.ts"))}";`,
@@ -309,6 +314,22 @@ console.log("[2] agent-settings v3、二态归一与 registry 矩阵");
   const newPaper = mod.registry.getToolsForScope("paper", { paperId: PAPER_A });
   check("New paper 只暴露新原语", !!newPaper.readDocument && !newPaper.readPaperSection, Object.keys(newPaper));
   check("New paper 保留 extras", !!newPaper.getFigures && !!newPaper.getCitations);
+  const originalModels = mod.providers.getState().modelProviders;
+  mod.providers.setState({ modelProviders: [{ provider: "deepseek", baseUrl: "https://api.deepseek.com/anthropic/v1", apiKey: "test" }] });
+  check("移动布局初始化前不注入新增联网工具", !mod.registry.getToolsForScope("central").imageSearch);
+  mod.web.setState({ desktopWebTools: true });
+  for (const scope of ["central", "paper", "reader"]) {
+    const registered = mod.registry.getToolsForScope(scope, { paperId: PAPER_A, bookId: BOOK });
+    check(scope + " 仅模型 Key 即有三种联网工具", !!registered.webSearch && !!registered.webFetch && !!registered.imageSearch);
+  }
+  mod.web.getState().setDeepseekEnabled(false);
+  const offline = mod.registry.getToolsForScope("paper", { paperId: PAPER_A });
+  check("关闭 DeepSeek 保留原搜索，撤下抓取与搜图", !!offline.webSearch && !offline.webFetch && !offline.imageSearch);
+  const illustrated = await offline.getFigures.execute({ reasoning:"核对图注" }, { toolCallId:"figure-offline", messages:[] });
+  check("关闭联网仍可引用当前论文原图", illustrated.answerImages?.[0]?.path === "books/paper-a/images/fig-a.png", illustrated);
+  check("含 ./ 的图保留文献标题，排除外链和越界路径", illustrated.doc?.title === "Paper A" && illustrated.figures.length === 1 && illustrated.answerImages.length === 1, illustrated);
+  mod.web.setState({ desktopWebTools: false, deepseekEnabled: undefined });
+  mod.providers.setState({ modelProviders: originalModels });
   const newReader = mod.registry.getToolsForScope("reader", { bookId: BOOK });
   check("Reader 不注册 getFigures/getCitations", !newReader.getFigures && !newReader.getCitations);
   check("New central 注册 getFigures/getCitations", (() => {

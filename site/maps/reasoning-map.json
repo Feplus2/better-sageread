@@ -1,5 +1,5 @@
 {
-  "updatedAt": "2026-11-28T00:39:51+08:00",
+  "updatedAt": "2026-12-27T10:47:00+08:00",
   "models": {
     "o1": {
       "alwaysOn": false,
@@ -113,6 +113,12 @@
       "alwaysOn": false,
       "offParam": "none",
       "levels": ["none", "low", "medium", "high"],
+      "transport": "effort"
+    },
+    "gpt-6.3-astra": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "medium", "high", "xhigh", "max"],
       "transport": "effort"
     },
     "gpt-6.2-astra": {
@@ -247,6 +253,30 @@
       "levels": ["low", "medium", "high", "xhigh"],
       "transport": "effort"
     },
+    "gemini-helium": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["minimal", "low", "medium", "high", "xhigh"],
+      "transport": "effort"
+    },
+    "gemini-carbon-latest": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "medium", "high"],
+      "transport": "effort"
+    },
+    "gemini-neon-latest": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "medium", "high", "xhigh"],
+      "transport": "effort"
+    },
+    "gemini-helium-latest": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["minimal", "low", "medium", "high", "xhigh"],
+      "transport": "effort"
+    },
     "gemini-4-argon": {
       "alwaysOn": true,
       "offParam": null,
@@ -289,31 +319,67 @@
       "levels": ["none", "low", "medium", "high"],
       "transport": "effort"
     },
+    "deepseek-v4.1-flash": {
+      "alwaysOn": false,
+      "offParam": "thinking:disabled",
+      "levels": ["off", "low", "high", "max"],
+      "transport": "effort"
+    },
+    "deepseek-v4.1-flash-1214": {
+      "alwaysOn": false,
+      "offParam": "thinking:disabled",
+      "levels": ["off", "low", "high", "max"],
+      "transport": "effort"
+    },
+    "deepseek-v4.1-flash-1017": {
+      "alwaysOn": false,
+      "offParam": "thinking:disabled",
+      "levels": ["off", "low", "high", "max"],
+      "transport": "effort"
+    },
     "deepseek-flash": {
       "alwaysOn": false,
       "offParam": "thinking:disabled",
-      "levels": ["low", "high", "max"],
+      "levels": ["off", "low", "high", "max"],
       "transport": "effort"
     },
     "deepseek-v4-flash": {
       "alwaysOn": false,
       "offParam": "thinking:disabled",
-      "levels": ["low", "high", "max"],
+      "levels": ["off", "low", "high", "max"],
       "transport": "effort"
     },
     "deepseek-v4-pro": {
       "alwaysOn": false,
       "offParam": "thinking:disabled",
-      "levels": ["low", "high", "max"],
+      "levels": ["off", "low", "high", "max"],
       "transport": "effort"
     },
     "deepseek-v4-flash-vision-exp": {
       "alwaysOn": false,
       "offParam": "thinking:disabled",
-      "levels": ["low", "high", "max"],
+      "levels": ["off", "low", "high", "max"],
       "transport": "effort"
     },
     "glm-5.3": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "high", "max"],
+      "transport": "effort"
+    },
+    "glm-5.4": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "high", "max"],
+      "transport": "effort"
+    },
+    "glm-5.3-flashx": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "high", "max"],
+      "transport": "effort"
+    },
+    "glm-5.3-flashx-legal": {
       "alwaysOn": true,
       "offParam": null,
       "levels": ["low", "high", "max"],
@@ -366,12 +432,6 @@
       "offParam": "thinking:disabled",
       "levels": [],
       "transport": "switch"
-    },
-    "qwen4-max": {
-      "alwaysOn": false,
-      "offParam": "enable_thinking:false",
-      "levels": ["off", "low", "high", "xhigh"],
-      "transport": "effort"
     },
     "qwen3.5-plus": {
       "alwaysOn": false,
@@ -429,6 +489,18 @@
       "transport": "budget",
       "maxBudget": 32768
     },
+    "qwen4-max": {
+      "alwaysOn": false,
+      "offParam": "enable_thinking:false",
+      "levels": ["off", "low", "high", "xhigh"],
+      "transport": "effort"
+    },
+    "qwen4-35b-a3b": {
+      "alwaysOn": false,
+      "offParam": "enable_thinking:false",
+      "levels": ["off", "low", "high", "xhigh"],
+      "transport": "effort"
+    },
     "qwen3.8-max": {
       "alwaysOn": false,
       "offParam": "enable_thinking:false",
@@ -476,6 +548,12 @@
       "offParam": null,
       "levels": [],
       "transport": "switch"
+    },
+    "kimi-k3.2-flash": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "medium", "high", "xhigh", "max"],
+      "transport": "effort"
     },
     "kimi-k3": {
       "alwaysOn": true,
@@ -788,6 +866,18 @@
       "levels": [],
       "transport": "switch"
     },
+    "minimax-m4": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "medium", "high", "xhigh", "max"],
+      "transport": "effort"
+    },
+    "minimax-m4-highspeed": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "medium", "high", "xhigh", "max"],
+      "transport": "effort"
+    },
     "minimax-m3": {
       "alwaysOn": false,
       "offParam": "thinking:disabled",
@@ -807,6 +897,12 @@
       "transport": "switch"
     },
     "minimax-m3.1-flash": {
+      "alwaysOn": true,
+      "offParam": null,
+      "levels": ["low", "medium", "high", "xhigh", "max"],
+      "transport": "effort"
+    },
+    "step-5": {
       "alwaysOn": true,
       "offParam": null,
       "levels": ["low", "medium", "high", "xhigh", "max"],
@@ -866,6 +962,12 @@
       "levels": [],
       "transport": "switch"
     },
+    "hy4.1-flash": {
+      "alwaysOn": false,
+      "offParam": "thinking:disabled",
+      "levels": [],
+      "transport": "switch"
+    },
     "hy4": {
       "alwaysOn": false,
       "offParam": "thinking:disabled",
@@ -919,6 +1021,24 @@
       "offParam": null,
       "levels": [],
       "transport": "switch"
+    },
+    "coze-2-2-turbo": {
+      "alwaysOn": false,
+      "offParam": "minimal",
+      "levels": ["off", "low", "high", "max"],
+      "transport": "effort"
+    },
+    "doubao-seed-2-2-turbo": {
+      "alwaysOn": false,
+      "offParam": "minimal",
+      "levels": ["off", "low", "high", "max"],
+      "transport": "effort"
+    },
+    "doubao-seed-2.2-turbo": {
+      "alwaysOn": false,
+      "offParam": "minimal",
+      "levels": ["off", "low", "high", "max"],
+      "transport": "effort"
     },
     "doubao-seed-2-1-pro": {
       "alwaysOn": false,

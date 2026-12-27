@@ -5,6 +5,8 @@
 use serde::{Deserialize, Serialize};
 use tauri::AppHandle;
 
+pub mod deepseek;
+
 /// 按 provider 从凭据管理器取搜索 API Key（批次 A：前端不再传 key）
 fn provider_key(app: &AppHandle, provider: &str, display: &str) -> Result<String, String> {
     let key = crate::core::secrets::get_secret(app, "web-search", provider)
@@ -491,11 +493,6 @@ struct DeepseekSearchResult {
     snippet: Option<String>,
 }
 
-/// DeepSeek query 长度限制 1..=128 字符（官方规格），超长按字符截断，避免整次搜索失败
-fn clamp_deepseek_query(query: &str) -> String {
-    query.chars().take(128).collect()
-}
-
 /// DeepSeek 结果映射：snippet 优先取 summary（更长、给模型读更值），为空时回落 snippet
 fn map_deepseek_results(results: Vec<DeepseekSearchResult>) -> Vec<WebSearchResult> {
     results
@@ -793,36 +790,11 @@ async fn search_zhipu(query: &str, max: usize, api_key: &str) -> Result<Vec<WebS
 
 /// DeepSeek 官方搜索（api.deepseek.com/v1/tools/search，2026-10 上线）
 async fn search_deepseek(query: &str, max: usize, api_key: &str) -> Result<Vec<WebSearchResult>, String> {
-    let client = crate::core::proxy::builder()
-        .user_agent(USER_AGENT)
-        .build()
-        .map_err(|e| format!("创建 HTTP 客户端失败: {e}"))?;
-
-    // 不传 need_content（默认 false）：summary/snippet 已足够给模型读，不请求正文
     let body = serde_json::json!({
-        "query": clamp_deepseek_query(query),
+        "query": deepseek::query_text(query)?,
         "count": max,
     });
-
-    let resp = client
-        .post("https://api.deepseek.com/v1/tools/search")
-        .header("Authorization", format!("Bearer {api_key}"))
-        .header("Content-Type", "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("DeepSeek 请求失败: {e}"))?;
-
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let text = resp.text().await.unwrap_or_default();
-        return Err(format!("DeepSeek 搜索失败 (HTTP {status}): {text}"));
-    }
-
-    let data: DeepseekSearchResponse = resp
-        .json()
-        .await
-        .map_err(|e| format!("解析 DeepSeek 响应失败: {e}"))?;
+    let data: DeepseekSearchResponse = deepseek::request(deepseek::SEARCH, &body, api_key).await?;
     Ok(map_deepseek_results(data.results.unwrap_or_default()))
 }
 
@@ -840,6 +812,7 @@ pub async fn web_search(
     engine: Option<String>,
     provider: Option<String>,
     searxng_url: Option<String>,
+    use_model_key: Option<bool>,
 ) -> Result<Vec<WebSearchResult>, String> {
     let max = max_results.unwrap_or(6).clamp(1, 20);
     let provider = provider.unwrap_or_else(|| "builtin".to_string());
@@ -883,7 +856,7 @@ pub async fn web_search(
             return Ok(results);
         }
         "deepseek" => {
-            let key = provider_key(&app, "deepseek", "DeepSeek")?;
+            let key = deepseek::key(&app, use_model_key.unwrap_or(false))?;
             let results = search_deepseek(&query, max, &key).await?;
             if results.is_empty() {
                 return Err("DeepSeek 未返回搜索结果".to_string());
@@ -1016,13 +989,6 @@ mod tests {
         assert_eq!(results[0].title, "Rust Lang");
         assert_eq!(results[0].url, "https://example.com");
         assert_eq!(results[0].snippet, "A systems language & more");
-    }
-
-    #[test]
-    fn test_clamp_deepseek_query() {
-        assert_eq!(clamp_deepseek_query("Rust 搜索"), "Rust 搜索");
-        let long = "a".repeat(200);
-        assert_eq!(clamp_deepseek_query(&long).chars().count(), 128);
     }
 
     #[test]

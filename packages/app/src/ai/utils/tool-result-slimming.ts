@@ -51,6 +51,7 @@ const L1_CONTENT_TOOLS = new Set([
   "paperSearch",
   "paperContext",
   "webSearch",
+  "webFetch",
   "sciverseSearch",
   "httpRequest",
   "readLocalFile",
@@ -515,11 +516,27 @@ export function truncateToolResultsForStorage(messages: UIMessage[]): UIMessage[
           },
         };
       }
+      // 只保留正文实际引用的文献图片坐标，长文截断后仍能重建消息。搜图结果由 UI 直接消费，不进 L1。
+      const imageRefs =
+        (effectiveName === "readDocument" || effectiveName === "getFigures") &&
+        Array.isArray(workingPart.output.answerImages)
+          ? workingPart.output.answerImages.filter((img: { imageRef: string }) =>
+              message.parts.some((p) => p.type === "text" && p.text.includes(img.imageRef)),
+            )
+          : [];
+      const page = effectiveName === "webFetch" ? workingPart.output.results : undefined;
       return {
         ...workingPart,
         output: {
           __slimPreview: true,
           originalChars: text.length,
+          ...(imageRefs.length ? { answerImages: imageRefs } : {}),
+          ...(imageRefs.length && typeof workingPart.output.doc?.title === "string"
+            ? { doc: { title: workingPart.output.doc.title.slice(0, 180) } }
+            : {}),
+          ...(typeof page?.content === "string"
+            ? { results: { ...page, content: page.content.slice(0, TOOL_RESULT_PREVIEW_CHARS) } }
+            : {}),
           preview:
             preservedImageNotes.length > 0
               ? `${text.slice(0, TOOL_RESULT_PREVIEW_CHARS)}\n…（工具结果已截断，以下为图片落盘路径）\n${preservedImageNotes.join("\n")}`

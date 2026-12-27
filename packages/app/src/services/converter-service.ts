@@ -1,6 +1,7 @@
 import { getUtilityModel } from "@/ai/providers/factory";
 import { predefinedProviders } from "@/constants/predefined-providers";
 import { uploadBook } from "@/services/book-service";
+import { effectiveModelKey, isOfficialDeepseek } from "@/services/deepseek-access";
 import { useConverterStore } from "@/store/converter-store";
 import { useProviderStore } from "@/store/provider-store";
 import { invoke } from "@tauri-apps/api/core";
@@ -47,7 +48,8 @@ export function resolveLlmParams(): { llmBaseUrl: string; llmApiKey: string; llm
   if (!provider) {
     throw new Error(`未找到模型提供商: ${selected.providerId}`);
   }
-  if (!provider.apiKey) {
+  const apiKey = effectiveModelKey(provider);
+  if (!apiKey) {
     throw new Error(`模型提供商「${provider.name}」未配置 API Key`);
   }
   // 转换引擎只讲 OpenAI 兼容协议：优先用预置的 openai-chat 端点。
@@ -65,9 +67,15 @@ export function resolveLlmParams(): { llmBaseUrl: string; llmApiKey: string; llm
       `「${provider.name}」没有 OpenAI 兼容端点，PDF 转换/翻译暂不可用；请在 设置 → 模型提供商 里把辅助模型换成 OpenAI 兼容的提供商`,
     );
   }
+  if (
+    provider.provider === "deepseek" &&
+    isOfficialDeepseek(provider) !== isOfficialDeepseek({ ...provider, baseUrl: chatBaseUrl })
+  ) {
+    throw new Error("DeepSeek 官方地址与中转地址不能混用同一把 Key，请检查辅助模型的 Chat 端点");
+  }
   return {
     llmBaseUrl: chatBaseUrl,
-    llmApiKey: provider.apiKey,
+    llmApiKey: apiKey,
     llmModel: selected.modelId,
   };
 }

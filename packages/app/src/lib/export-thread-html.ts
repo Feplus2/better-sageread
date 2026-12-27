@@ -1,3 +1,5 @@
+import { formatAnswerImages } from "@/ai/utils/answer-images";
+import { messagesWithExportImages } from "@/services/answer-image-service";
 import type { Thread } from "@/types/thread";
 import { save } from "@tauri-apps/plugin-dialog";
 import { writeTextFile } from "@tauri-apps/plugin-fs";
@@ -40,7 +42,8 @@ export function renderMessageHtml(message: UIMessage): string {
   const flushText = () => {
     const text = textBuffer.trim();
     if (text) {
-      html += sanitizeHtml(marked.parse(text, { async: false }));
+      const markdown = message.role === "assistant" ? formatAnswerImages(text, parts) : text;
+      html += sanitizeHtml(marked.parse(markdown, { async: false }));
     }
     textBuffer = "";
   };
@@ -92,6 +95,7 @@ export function buildThreadHtml(messages: UIMessage[], meta: { title: string; bo
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>${escapeHtml(title)}</title>
 <style>${EXPORT_HTML_CSS}</style>
@@ -121,7 +125,6 @@ export async function exportMessagesToHtml(messages: UIMessage[], meta: ExportMe
     }
 
     const bookTitle = await resolveBookTitle(meta.bookId);
-    const html = buildThreadHtml(exportable, { title: meta.title, bookTitle });
 
     const path = await save({
       defaultPath: `${toSafeFileName(meta.title)}.html`,
@@ -138,6 +141,7 @@ export async function exportMessagesToHtml(messages: UIMessage[], meta: ExportMe
       return false;
     }
 
+    const html = buildThreadHtml(await messagesWithExportImages(exportable), { title: meta.title, bookTitle });
     await writeTextFile(path, html);
     toast.success(meta.successText ?? "对话导出成功");
     return true;

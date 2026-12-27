@@ -1,5 +1,6 @@
 import { useAgentSettingsStore } from "@/store/agent-settings-store";
 import { invoke } from "@tauri-apps/api/core";
+import { WEB_IMAGE_REF } from "../utils/answer-images";
 
 /**
  * 图片类工具（readImage / viewImages）共用的 canonical 读取与信封格式：
@@ -59,7 +60,10 @@ export function collectImageTargets(paths?: string[], refs?: string[]): Resolved
   for (const raw of [...(paths ?? []), ...(refs ?? [])]) {
     if (typeof raw !== "string" || !raw.trim()) continue;
     const value = raw.trim();
-    const target = { kind: value.startsWith("attachment://") ? ("ref" as const) : ("path" as const), value };
+    const target = {
+      kind: value.startsWith("attachment://") || WEB_IMAGE_REF.test(value) ? ("ref" as const) : ("path" as const),
+      value,
+    };
     const key = target.value.toLowerCase();
     if (seen.has(key)) continue;
     seen.add(key);
@@ -89,5 +93,8 @@ export function imageEnvelope(params: {
   const payload = params.payloadBytes ? `, payload ${Math.round(params.payloadBytes / 1024)} KB` : "";
   const dims = params.width != null && params.height != null ? ` ${params.width}x${params.height} px` : "";
   const source = sizeMb != null ? `, ${sizeMb} MB source` : "";
-  return `${params.ordinal ?? ""}<path>${params.label}</path><type>image</type><content>${params.mediaType}${dims}${source}${payload}${downsample}</content>\n请基于图片内容回答；引用时说明图号/所在小节，不要编造图中不存在的细节。`;
+  const reference = WEB_IMAGE_REF.test(params.label)
+    ? `如选用这张图，正文写 ![图中可见的关键特征](${params.label})，来源页由界面显示。`
+    : "引用时说明图号/所在小节，不要编造图中不存在的细节。";
+  return `${params.ordinal ?? ""}<path>${params.label}</path><type>image</type><content>${params.mediaType}${dims}${source}${payload}${downsample}</content>\n请基于图片内容回答。${reference}`;
 }

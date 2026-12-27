@@ -2,6 +2,7 @@ import ModelSelector from "@/components/side-chat/model-selector";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { cn } from "@/lib/utils";
+import { isOfficialDeepseek, useWebAccess } from "@/services/deepseek-access";
 import { useProviderStore } from "@/store/provider-store";
 import { orderModelProviders } from "@/utils/provider-order";
 import { isLocalEndpoint } from "@/utils/provider-url";
@@ -15,10 +16,11 @@ interface ProvidersSettingsProps {
 
 export default function ProvidersSettings({ onProviderSelect }: ProvidersSettingsProps) {
   const { modelProviders, utilityModel, setModelProviders, setUtilityModel, addProvider } = useProviderStore();
+  const { hasSearchKey } = useWebAccess();
 
   // 本地服务（Ollama / LM Studio 等）通常不需要 API Key，允许直接启用
   const canEnableWithoutKey = (provider: ModelProvider) =>
-    isLocalEndpoint(provider.baseUrl) || !!provider.apiKey?.trim();
+    isLocalEndpoint(provider.baseUrl) || !!provider.apiKey?.trim() || (hasSearchKey && isOfficialDeepseek(provider));
 
   const toggleProviderEnabled = (providerId: string) => {
     const provider = modelProviders.find((p) => p.provider === providerId);

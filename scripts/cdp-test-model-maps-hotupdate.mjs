@@ -22,6 +22,10 @@ const remoteReasoning = await (await fetch(`https://www.bettersageread.cn/maps/r
 
 // 抽查行（每批新型号入表后在此追加；视觉值须为 true，思考给出期望 levels）
 const VISION_SPOT = [
+  "deepseek-v4.1-flash-1214",
+  "kimi-k3.2-flash",
+  "glm-5.4",
+  "qwen4-max",
   "mimo-v2.6-pro",
   "mimo-v2.6-flash",
   "mimo-v2.6-pro-ultraspeed",
@@ -34,6 +38,10 @@ const VISION_SPOT = [
   "kimi-k3.1-pro",
 ];
 const REASONING_SPOT = {
+  "deepseek-v4.1-flash-1214": ["off", "low", "high", "max"],
+  "kimi-k3.2-flash": ["low", "medium", "high", "xhigh", "max"],
+  "qwen4-max": ["off", "low", "high", "xhigh"],
+  "hy4-flash": ["off", "on"],
   "kimi-k3.1-pro": ["low", "high", "max"],
   "mimo-v2.6-pro": ["off", "on"],
   "gpt-6-sol": ["none", "low", "medium", "high", "xhigh", "max"],

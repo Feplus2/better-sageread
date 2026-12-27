@@ -145,6 +145,10 @@ const expression = `
   check("minimax MiniMax-M3.1-Flash 放行（大小写归一）", v("minimax", "MiniMax-M3.1-Flash") === true, "");
   check("openrouter minimax/minimax-m3.1-flash 放行", v("openrouter", "minimax/minimax-m3.1-flash") === true, "");
 
+  for (const id of ["hy4-flash","tencent/hy4.1-flash:tee","deepseek/deepseek-v4.1-flash-1214","glm-5.4","qwen4-max","kimi-k3.2-flash","MiniMax-M4","step-5","doubao-seed-2-2-turbo-261215","gemini-helium","claude-opus-5-6","gpt-6.3-astra"])
+    check("新多模态型号 " + id, v("openrouter", id) === true, "");
+  for (const id of ["openai/gpt-6.2-cyber","amazon/ergo-1.0:batch","prime-intellect/intellect-4:free","ernie-5.5-flash-preview","solar-mini-4-5","recursive/flint-v1.1:free"])
+    check("纯文本型号 " + id, v("openrouter", id) === false, "");
   check("腾讯 Hy4 正式版视觉放行", v("tencent", "hy4") === true, "https://cloud.tencent.com/document/product/1823/132252");
   check("腾讯 Hy4 preview 原有纯文本映射保留", v("tencent", "hy4-preview") === false, "https://cloud.tencent.com/document/product/1823/132252");
 

@@ -1,4 +1,5 @@
 import { readPaperMarkdown } from "@/ai/tools/paper/shared";
+import { libraryImageRefs } from "@/ai/utils/answer-images";
 import { findSectionHeading, parsePaperSections } from "@/pages/paper-reader/markdown-sections";
 import {
   readBookDocumentCanonical,
@@ -278,11 +279,16 @@ const DOC_IMAGE_FS: DocImageFs = {
  * （readImage 只收绝对路径：书在 mdbook src/图片目录、论文在 paper 目录 images/）。
  * 解析不到或文件不存在时保留原文，不编造；不改变返回结构（只改 text 内容）。
  */
-async function withResolvedImagePaths(text: string, doc: DocRef, mdRelPath?: string): Promise<string> {
+async function withResolvedImagePaths(
+  text: string,
+  doc: DocRef,
+  onResolved?: DocImageContext["onResolved"],
+  mdRelPath?: string,
+): Promise<string> {
   if (!text || (!text.includes("![") && !/<img/i.test(text))) return text;
   try {
     const appData = (await appDataDir()).replace(/\\/g, "/");
-    const ctx: DocImageContext = { kind: doc.kind, docDir: `${appData}/books/${doc.id}`, mdRelPath };
+    const ctx: DocImageContext = { kind: doc.kind, docDir: `${appData}/books/${doc.id}`, mdRelPath, onResolved };
     return await rewriteDocumentImagePaths(text, ctx, DOC_IMAGE_FS);
   } catch (error) {
     console.warn("[readDocument] 图片相对路径解析失败，保留原文:", error);
@@ -290,22 +296,27 @@ async function withResolvedImagePaths(text: string, doc: DocRef, mdRelPath?: str
   }
 }
 
-async function readPaperWindow(doc: DocRef, args: ReadArgs) {
+async function readPaperWindow(doc: DocRef, args: ReadArgs, onResolved?: DocImageContext["onResolved"]) {
   const window = await readPaperWindowRaw(doc, args);
-  return { ...window, text: await withResolvedImagePaths(window.text, doc) };
+  return { ...window, text: await withResolvedImagePaths(window.text, doc, onResolved) };
 }
 
-async function readBookWindow(doc: DocRef, args: ReadArgs) {
+async function readBookWindow(doc: DocRef, args: ReadArgs, onResolved?: DocImageContext["onResolved"]) {
   const window = await readBookWindowRaw(doc, args);
   if ("bookImageSource" in window && window.bookImageSource) {
     return {
       ...window,
-      text: await resolveBookWindowImages(doc.id, window.text, window.bookImageSource),
+      text: await resolveBookWindowImages(doc.id, window.text, window.bookImageSource, onResolved),
     };
   }
   return {
     ...window,
-    text: await withResolvedImagePaths(window.text, doc, "mdRelPath" in window ? window.mdRelPath : undefined),
+    text: await withResolvedImagePaths(
+      window.text,
+      doc,
+      onResolved,
+      "mdRelPath" in window ? window.mdRelPath : undefined,
+    ),
   };
 }
 
@@ -328,7 +339,12 @@ export const createReadDocumentTool = (ctx: AgentDocScope) =>
       // 用户划圈优先于模型参数：越界直读直接给明确错误，不静默降级
       assertDocInRetrievalScope(doc, ctx);
       const metadata = await readDocMetadata(doc);
-      const window = doc.kind === "paper" ? await readPaperWindow(doc, args) : await readBookWindow(doc, args);
+      const paths: string[] = [];
+      const onResolved = ctx.illustrations ? (path: string) => paths.push(path) : undefined;
+      const window =
+        doc.kind === "paper"
+          ? await readPaperWindow(doc, args, onResolved)
+          : await readBookWindow(doc, args, onResolved);
       const indexed = doc.kind === "paper" ? await paperIndexed(doc.id) : await bookIndexed(doc.id);
       const indexInfo = indexed
         ? { status: "indexed" as const }
@@ -352,6 +368,7 @@ export const createReadDocumentTool = (ctx: AgentDocScope) =>
         range: { ...window.range, unit: "char" as const },
         read: replay,
         text: window.text,
+        ...(paths.length ? { answerImages: libraryImageRefs(await appDataDir(), doc.id, paths) } : {}),
         total_chars: window.totalChars,
         next_offset: window.nextOffset,
         truncated: window.truncated,

@@ -4,7 +4,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { X } from "lucide-react";
 import { MindmapViewer } from "./mindmap-viewer";
 import { SciverseViewer } from "./sciverse-viewer";
-import { WebSearchViewer } from "./web-search-viewer";
+import { WebSearchViewer, WebToolViewer } from "./web-search-viewer";
 
 interface MindmapDialogProps {
   open: boolean;
@@ -20,10 +20,12 @@ export function MindmapDialog({ open, onOpenChange, toolPart }: MindmapDialogPro
   const effectiveType = forwarded ? (TOOL_NAME_MAP[forwarded] ?? forwarded) : rawType;
   const isMindmap = effectiveType === TOOL_NAME_MAP.mindmap;
   const isWebSearch = effectiveType === TOOL_NAME_MAP.webSearch;
+  const isImageSearch = effectiveType === TOOL_NAME_MAP.imageSearch;
+  const isWebFetch = effectiveType === TOOL_NAME_MAP.webFetch;
   const isSciverse = effectiveType === TOOL_NAME_MAP.sciverseSearch;
   const markdown = toolPart?.output?.results?.markdown;
 
-  if ((!isMindmap || !markdown) && !isWebSearch && !isSciverse) return null;
+  if ((!isMindmap || !markdown) && !isWebSearch && !isSciverse && !isImageSearch && !isWebFetch) return null;
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -35,7 +37,9 @@ export function MindmapDialog({ open, onOpenChange, toolPart }: MindmapDialogPro
           </Button>
         </div>
         <div className="flex-1 overflow-hidden">
-          {isWebSearch ? (
+          {isImageSearch || isWebFetch ? (
+            <WebToolViewer output={toolPart.output} imageSearch={isImageSearch} />
+          ) : isWebSearch ? (
             <WebSearchViewer results={toolPart?.output?.results} />
           ) : isSciverse ? (
             <SciverseViewer results={toolPart?.output?.results} />

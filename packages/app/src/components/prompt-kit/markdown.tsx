@@ -1,3 +1,4 @@
+import { normalizeAnswerImageRefs } from "@/ai/utils/answer-images";
 import { classifyFileLink } from "@/ai/utils/local-file-link";
 import { processTextWithAnnotations } from "@/components/markdown";
 import { cn } from "@/lib/utils";
@@ -5,7 +6,7 @@ import { getFullPathFromAppData } from "@/utils/path";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import "katex/dist/katex.min.css";
 import { marked } from "marked";
-import { memo, useContext, useEffect, useId, useMemo, useState } from "react";
+import { createContext, memo, useContext, useEffect, useId, useMemo, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkBreaks from "remark-breaks";
@@ -23,9 +24,13 @@ export type MarkdownProps = {
   components?: Partial<Components>;
 };
 
-function parseMarkdownIntoBlocks(markdown: string): string[] {
+/** 桌面聊天传入本条消息的图片解析器。普通 Markdown 和移动端不依赖联网或文件工具。 */
+export const AnswerImagesContext = createContext<((src: string, alt?: string) => React.ReactNode) | null>(null);
+
+function parseMarkdownIntoBlocks(markdown: string, isAnswer: boolean): string[] {
   const tokens = marked.lexer(normalizeMathDelimiters(markdown));
   return tokens.flatMap((token) => {
+    if (isAnswer && token.type === "paragraph") token.raw = normalizeAnswerImageRefs(token.raw);
     // remark-math 只把多行 $$…$$ 识别为行间公式，整段一行的 $$…$$ 会被当行内公式——
     // 行内模式下 \tag 直接让 KaTeX 抛错、整行源码红外泄（模型把长 display 公式拆成
     // 连续多行 $$…$$ 输出时必现）。把段落里"整行都是 $$…$$"的行逐行提升为多行形式，
@@ -178,7 +183,8 @@ MemoizedMarkdownBlock.displayName = "MemoizedMarkdownBlock";
 function MarkdownComponent({ children, id, className, components }: MarkdownProps) {
   const generatedId = useId();
   const blockId = id ?? generatedId;
-  const blocks = useMemo(() => parseMarkdownIntoBlocks(children), [children]);
+  const isAnswer = Boolean(useContext(AnswerImagesContext));
+  const blocks = useMemo(() => parseMarkdownIntoBlocks(children, isAnswer), [children, isAnswer]);
 
   const finalComponents = useMemo(() => {
     const imgComponent = function ImgComponent({
@@ -186,10 +192,11 @@ function MarkdownComponent({ children, id, className, components }: MarkdownProp
       alt,
       ...props
     }: { src?: string; alt?: string; [key: string]: any }) {
+      const renderAnswerImage = useContext(AnswerImagesContext);
       const [resolvedSrc, setResolvedSrc] = useState<string>(src || "");
 
       useEffect(() => {
-        if (!src) {
+        if (!src || renderAnswerImage) {
           return;
         }
 
@@ -208,8 +215,9 @@ function MarkdownComponent({ children, id, className, components }: MarkdownProp
           // 其他路径直接使用
           setResolvedSrc(src);
         }
-      }, [src]);
+      }, [src, renderAnswerImage]);
 
+      if (renderAnswerImage) return renderAnswerImage(src ?? "", alt);
       return <img src={resolvedSrc} alt={alt} {...props} />;
     };
 

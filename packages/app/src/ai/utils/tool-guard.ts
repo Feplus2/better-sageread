@@ -24,6 +24,7 @@ import { parseMcpToolName } from "../mcp/mcp-manager";
 import { collectImageTargets, imageRootsFromSettings } from "../tools/image-shared";
 import type { ImageReadGrant } from "../tools/image-shared";
 import type { AgentScope } from "../tools/registry";
+import { WEB_IMAGE_REF } from "./answer-images";
 
 interface GuardVerdict {
   verdict: "in" | "out";
@@ -177,6 +178,50 @@ export function wrapToolsWithGuard(
     const originalExecute = baseTool.execute;
     if (typeof originalExecute !== "function") {
       wrapped[name] = baseTool;
+      continue;
+    }
+
+    // 本地图片外发与本地看图是两种权限。即使已获读取许可，每次反搜仍单独确认。
+    if (name === "imageSearch") {
+      wrapped[name] = {
+        ...baseTool,
+        execute: async (args: any, options: any) => {
+          if (!args.imagePath && args.attachmentIndex === undefined) return originalExecute(args, options);
+          const imageRoots = imageRootsFromSettings();
+          let imageGrant: ImageReadGrant | undefined;
+          try {
+            let source = `本轮第 ${args.attachmentIndex} 张图片附件`;
+            if (args.imagePath) {
+              const verdict = await invoke<GuardVerdict>("agent_resolve_path", {
+                ...imageRoots,
+                path: args.imagePath,
+                includeAppData: true,
+              });
+              if (!verdict.exists || verdict.isDir) throw new Error("无法找到要上传的图片文件");
+              source = verdict.resolved;
+              imageGrant = {
+                path: args.imagePath,
+                expectedResolved: verdict.resolved,
+                allowOutside: verdict.verdict === "out",
+              };
+            }
+            const approved = await requestWithAbort(
+              {
+                toolName: name,
+                title: "将图片上传至 DeepSeek 以图搜图？",
+                detail: `${source}\n将发送整张图片${args.region ? "，由 DeepSeek 在指定区域内搜索" : ""}。${args.query ? `\n辅助搜索词：${args.query}` : ""}`,
+                dontAskKey: `imageSearch:${crypto.randomUUID()}`,
+              },
+              options?.abortSignal,
+              true,
+            );
+            if (!approved || options?.abortSignal?.aborted) return cancelledResult();
+          } catch (error) {
+            return guardFailedResult(error);
+          }
+          return originalExecute({ ...args, uploadApproved: true, imageGrant, imageRoots }, options);
+        },
+      };
       continue;
     }
 
@@ -465,7 +510,10 @@ export function wrapToolsWithGuard(
                 ? collectImageTargets(args?.paths, args?.refs)
                     .filter((target) => target.kind === "path")
                     .map((target) => target.value)
-                : typeof singleTarget === "string" && singleTarget && !singleTarget.startsWith("attachment://")
+                : typeof singleTarget === "string" &&
+                    singleTarget &&
+                    !singleTarget.startsWith("attachment://") &&
+                    !WEB_IMAGE_REF.test(singleTarget)
                   ? [singleTarget]
                   : [];
             if (localPaths.length === 0) {

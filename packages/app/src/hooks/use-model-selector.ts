@@ -1,6 +1,8 @@
 import { createModelInstance } from "@/ai/providers/factory";
+import { effectiveModelKey } from "@/services/deepseek-access";
 import { useChatSettingsStore } from "@/store/chat-settings-store";
 import { type SelectedModel, useProviderStore } from "@/store/provider-store";
+import { useWebSearchStore } from "@/store/web-search-store";
 import { useCallback, useEffect, useMemo } from "react";
 
 export function useModelSelector(defaultProviderId?: string, defaultModelId?: string) {
@@ -11,7 +13,7 @@ export function useModelSelector(defaultProviderId?: string, defaultModelId?: st
   const currentProvider = selectedModel
     ? modelProviders.find((p) => p.provider === selectedModel.providerId)
     : undefined;
-  const currentApiKey = currentProvider?.apiKey ?? "";
+  const currentApiKey = useWebSearchStore((web) => effectiveModelKey(currentProvider, web));
   // 设置页改 baseUrl/apiStyle 也要重建实例（此前只在切模型/换 key 时重建，改了端点后请求仍走旧实例）
   const currentEndpointKey = currentProvider
     ? `${currentProvider.baseUrl ?? ""}|${currentProvider.apiStyle ?? "auto"}`

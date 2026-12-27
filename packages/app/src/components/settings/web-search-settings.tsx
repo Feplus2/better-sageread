@@ -2,6 +2,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useWebAccess } from "@/services/deepseek-access";
 import { type SearchProvider, useWebSearchStore } from "@/store/web-search-store";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { ExternalLink } from "lucide-react";
@@ -13,7 +14,7 @@ interface ProviderMeta {
   desc: string;
   link?: string;
   linkLabel?: string;
-  keyField?: "bochaKey" | "zhipuKey" | "deepseekKey" | "tavilyKey" | "serperKey" | "yuanbaoKey";
+  keyField?: "bochaKey" | "zhipuKey" | "tavilyKey" | "serperKey" | "yuanbaoKey";
   placeholder?: string;
 }
 
@@ -35,15 +36,6 @@ const PROVIDERS: ProviderMeta[] = [
     linkLabel: "注册获取 API Key",
     keyField: "zhipuKey",
     placeholder: "输入智谱 API Key",
-  },
-  {
-    id: "deepseek",
-    label: "DeepSeek（官方搜索）",
-    desc: "DeepSeek 官方自研搜索，中文与英文均衡。需 DeepSeek API Key（与对话模型同一把 Key，无需另注册搜索服务）。",
-    link: "https://platform.deepseek.com/api_keys",
-    linkLabel: "注册获取 API Key",
-    keyField: "deepseekKey",
-    placeholder: "输入 DeepSeek API Key",
   },
   {
     id: "tavily",
@@ -81,11 +73,93 @@ const PROVIDERS: ProviderMeta[] = [
   },
 ];
 
+function DeepseekWebSettings() {
+  const access = useWebAccess();
+  const { setDeepseekKey, setDeepseekEnabled, setActiveProvider, deepseekEnabled } = useWebSearchStore();
+  const active = access.active === "deepseek";
+  const status = access.useModelKey
+    ? "正在复用模型提供商中的 DeepSeek Key"
+    : access.hasSearchKey
+      ? access.hasModelKey
+        ? "联网使用此处单独保存的 Key"
+        : access.official
+          ? "官方对话模型也可复用此 Key"
+          : "仅用于 DeepSeek 官方联网服务"
+      : "在此处或 DeepSeek 官方模型设置中填写一次即可";
+  return (
+    <section className="space-y-3 rounded-lg bg-muted/80 p-4">
+      <div className="flex items-center justify-between gap-2">
+        <Label className="text-sm" htmlFor="deepseek-web">
+          DeepSeek 联网服务
+        </Label>
+        <Switch
+          id="deepseek-web"
+          checked={access.enabled}
+          disabled={!access.configured}
+          onCheckedChange={setDeepseekEnabled}
+        />
+      </div>
+      <p className="text-muted-foreground text-xs leading-relaxed">
+        支持网页搜索、以文搜图、以图搜图和读取网页正文。开启后，助手可按需搜图和读取链接，网页搜索仍使用聊天框里选定的引擎。
+        调用按 DeepSeek 官方标准计费，上传本地图片搜图前会单独确认。
+      </p>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span className={access.configured ? "text-foreground" : "text-muted-foreground"}>{status}</span>
+        {access.enabled &&
+          (active ? (
+            <span className="text-primary">当前网页搜索引擎</span>
+          ) : (
+            <button
+              type="button"
+              className="cursor-pointer text-primary hover:underline"
+              onClick={() => setActiveProvider("deepseek")}
+            >
+              设为网页搜索引擎
+            </button>
+          ))}
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor="deepseek-web-key" className="text-xs">
+          {access.hasModelKey ? "单独指定联网 Key（可选）" : "DeepSeek API Key"}
+        </Label>
+        <SecretInput
+          id="deepseek-web-key"
+          category="web-search"
+          secretKey="deepseek"
+          className="h-8"
+          placeholder={access.useModelKey ? "已复用官方模型 Key，无需重复填写" : "输入 DeepSeek 官方 API Key"}
+          onSaved={(key) => {
+            setDeepseekKey(key);
+            if (deepseekEnabled === undefined) setDeepseekEnabled(true);
+          }}
+          onCleared={() => {
+            setDeepseekKey("");
+            if (!access.hasModelKey && active) setActiveProvider("builtin");
+          }}
+        />
+        {access.hasModelKey && access.hasSearchKey && (
+          <p className="text-muted-foreground text-xs">清除此处的 Key 后，联网服务将改用模型提供商中的 Key。</p>
+        )}
+        {!access.official && (
+          <p className="text-muted-foreground text-xs">自定义模型地址不共享密钥，请在此处单独配置官方 Key。</p>
+        )}
+      </div>
+      <button
+        type="button"
+        onClick={() => openUrl("https://platform.deepseek.com/api_keys")}
+        className="inline-flex cursor-pointer items-center gap-1 text-primary text-xs hover:underline"
+      >
+        <ExternalLink className="size-3" />
+        管理 DeepSeek API Key
+      </button>
+    </section>
+  );
+}
+
 export default function WebSearchSettings() {
   const {
     bochaKey,
     zhipuKey,
-    deepseekKey,
     tavilyKey,
     serperKey,
     yuanbaoKey,
@@ -93,7 +167,6 @@ export default function WebSearchSettings() {
     enabledProviders,
     setBochaKey,
     setZhipuKey,
-    setDeepseekKey,
     setTavilyKey,
     setSerperKey,
     setYuanbaoKey,
@@ -101,11 +174,10 @@ export default function WebSearchSettings() {
     toggleProvider,
   } = useWebSearchStore();
 
-  const keyValues: Record<string, string> = { bochaKey, zhipuKey, deepseekKey, tavilyKey, serperKey, yuanbaoKey };
+  const keyValues: Record<string, string> = { bochaKey, zhipuKey, tavilyKey, serperKey, yuanbaoKey };
   const keySetters: Record<string, (v: string) => void> = {
     bochaKey: setBochaKey,
     zhipuKey: setZhipuKey,
-    deepseekKey: setDeepseekKey,
     tavilyKey: setTavilyKey,
     serperKey: setSerperKey,
     yuanbaoKey: setYuanbaoKey,
@@ -114,7 +186,7 @@ export default function WebSearchSettings() {
   return (
     <div className="space-y-6 p-4">
       <div>
-        <h2 className="font-semibold text-lg dark:text-neutral-100">网络搜索</h2>
+        <h2 className="font-semibold text-lg dark:text-neutral-100">网络搜索与网页读取</h2>
         <p className="mt-1 text-neutral-500 text-sm dark:text-neutral-400">
           配置 AI 对话的联网搜索能力。填写 API Key 并启用后，即可在聊天输入框旁的搜索选择器中使用。
         </p>
@@ -130,6 +202,7 @@ export default function WebSearchSettings() {
 
       {/* Provider 列表 */}
       <div className="space-y-3">
+        <DeepseekWebSettings />
         {PROVIDERS.map((meta) => {
           const isEnabled = enabledProviders.includes(meta.id);
           const isSearxng = meta.id === "searxng";

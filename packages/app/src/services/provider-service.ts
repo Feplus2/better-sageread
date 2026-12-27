@@ -1,4 +1,5 @@
 import { resolveProviderProtocol } from "@/ai/providers/protocol";
+import { effectiveModelKey, isOfficialDeepseek } from "@/services/deepseek-access";
 import { getPresetProvider } from "@/utils/provider-endpoint";
 import { fetch as fetchTauri } from "@tauri-apps/plugin-http";
 
@@ -66,11 +67,12 @@ export const fetchModelCatalog = async (provider: ModelProvider, modelId?: strin
   // Anthropic 兼容端点未必暴露 /models；回退到该提供商的 OpenAI Chat 根再试一次
   // （预置端点表里就有，DeepSeek/Kimi/智谱/MiniMax 用户刷新模型列表时更不容易卡住）
   const candidates = modelListBaseUrls(provider, isGemini);
+  const runtimeProvider = { ...provider, apiKey: effectiveModelKey(provider) };
   let lastError: unknown = null;
 
   for (const baseUrl of candidates) {
     try {
-      return await fetchModelsAt(provider, baseUrl, isGemini);
+      return await fetchModelsAt(runtimeProvider, baseUrl, isGemini);
     } catch (error) {
       lastError = error;
     }
@@ -97,6 +99,12 @@ function modelListBaseUrls(provider: ModelProvider, isGemini: boolean): string[]
     const endpoints = provider.endpoints ?? getPresetProvider(provider.provider)?.endpoints ?? {};
     for (const key of ["openai-chat", "openai-responses"] as const) {
       const url = endpoints[key];
+      // 用户改过预置地址时，目录请求不能携带借用的官方 Key 回退到第三方，反之亦然。
+      if (
+        provider.provider === "deepseek" &&
+        (!isOfficialDeepseek(provider) || !isOfficialDeepseek({ ...provider, baseUrl: url }))
+      )
+        continue;
       if (url) urls.push(url.replace(/\/+$/, ""));
     }
   }

@@ -17,7 +17,7 @@
   才整表替换（`maps/map-runtime.ts`）。远程拉取在启动后异步进行，失败静默回退
   （`services/model-maps-service.ts`）。
 - **是同一张表，但有三处物理副本**。SageRead 两处必须逐字节一致（改完用
-  `cp site/maps/*.xson → packages/.../maps/` 同步，不要手改两遍）；Books_Converter
+  `cp site/maps/*.json packages/app/src/ai/providers/maps/` 同步，不要手改两遍）；Books_Converter
   是带注释的移植，键值必须与 SageRead 视觉表一致。
 - 一致性巡检：`node scripts/maps-sync-check.mjs`（三处副本比对 + 形状校验，
   漂移退出码 1）。改表后必跑。
@@ -201,3 +201,22 @@
   - Muse Ember、Ernie 5.5 Flash Preview 等仅由中继目录发现、本轮未取得足够官方能力依据的型号未收录。
     未收录视觉型号仍默认放行（用户自添加新模型不会被应用层拦截），但最终成功取决于模型、端点与协议；
     未收录思考型号仍为 auto 且不下发参数。验收使用 `SAGEREAD_ONLY=1 node scripts/maps-sync-check.mjs`。
+
+### 2026-12-27 桌面模型表
+
+本批仅更新 SageRead 的 `site/maps` 和桌面打包镜像，版本戳为 `2026-12-27T10:47:00+08:00`。视觉表 314 → 365，新增 40 个允许图像的型号或别名、11 个纯文本拦截项。思考表 166 → 186，另修正 4 个 DeepSeek 旧条目的关闭选项。未同步 Books_Converter，未部署远端。原生档位、工具调用协议及 SDK 适配需随桌面客户端一并更新。
+
+| 核对来源 | 采用的规则 |
+| --- | --- |
+| [DeepSeek 更新记录](https://api-docs.deepseek.com/zh-cn/updates/) · [思考模式](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/) | 增补 V4.1 Flash、1214、1017。Flash 系列等可选关闭、low、high、max。Chat 用 thinking 控制关闭，Messages 用 output_config.effort 调强度。 |
+| [OpenAI GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) · [Chat 推理](https://developers.openai.com/api/docs/guides/reasoning?api-mode=chat) · [GPT-6.2 Cyber](https://developers.openai.com/api/docs/models/gpt-6.2-cyber) | Astra 使用 low 至 max 五档，Chat 上限为 xhigh。Cyber 按纯文本处理。 |
+| [Google 思考文档](https://ai.google.dev/gemini-api/docs/thinking) · [Claude 型号表](https://platform.claude.com/docs/en/about-claude/models/overview) · [Mistral Flash](https://docs.mistral.ai/models/mistral-5-flash) · [Nano](https://docs.mistral.ai/models/mistral-5-nano) | 加入 Gemini Helium 和三个 latest 别名。已安装的 Google SDK 枚举不含 xhigh，原生请求在 SDK 序列化后补写。Claude 5.2、5.6 与 Mistral 5 仅加视觉行。 |
+| [Kimi K3.2 Flash](https://platform.kimi.ai/docs/guide/kimi-k3-2-flash-quickstart) · [MiniMax M4](https://platform.minimax.io/docs/api-reference/text-openai-api) · [Step 5](https://platform.stepfun.com/cookbook/step-5-reasoning) | 采用 low、medium、high、xhigh、max 五档。Step 5 Preview 保留原三档。 |
+| [GLM 发布记录](https://docs.bigmodel.cn/cn/update/new-releases) · [FlashX](https://docs.bigmodel.cn/cn/guide/models/vlm/glm-5.3-flash) · [Qwen4](https://help.aliyun.com/zh/model-studio/qwen-api-via-dashscope) | GLM-5.4 与 GLM-5.3 FlashX 系列用 low、high、max。Qwen4-35B-A3B 复用 Qwen4 的协议分派。 |
+| [腾讯 TokenHub](https://cloud.tencent.com/document/product/1823/131208) · [火山方舟](https://docs.volcengine.com/docs/ark/deep-thinking?lang=zh) | Hy4.1 Flash 支持开关。Doubao Seed 2.2 Turbo 和 Coze 对应别名可选关闭、low、high、max，关闭下发 minimal。 |
+
+[OpenRouter 模型目录](https://openrouter.ai/api/v1/models) 只用于核对下列型号的 `architecture.input_modalities`。目录汇总的推理能力不能确定厂商的原生档位，未据此增加思考选项。
+
+- 有图像输入的目录行包括 Kimi Pro Latest、Pixtral Large 2502、Muse Glimmer 1.5、Muse Ember / 1.1、SubQ Savant 1.5、Nex IC、Juice 1、LingSante 3.1 Air VL、Ling 3.2 Air / Flash、Inkling 2 Mini / Small 和 DaisyRose 27B。
+- 仅文本的目录行为 ERNIE 5.5 Flash Preview、ERNIE Light DT 1.0 Intl、Intellect 4、ToolCall / Fast、Flint Latest / v1.1、Ergo 1.0、Solar Pro 4 Contributor、Solar Mini 4.5。
+- 查表先去作者和已知路由后缀（例如 `:free`、`:tee`、`:batch`），保留其他冒号标签。恒开且没有可调档位的型号忽略上一模型遗留的开关值。桌面验证可在 PowerShell 设置 `$env:SAGEREAD_ONLY='1'` 后运行 `node scripts/maps-sync-check.mjs`。另跑 `scripts/test-provider-regressions.mjs`、`scripts/test-deepseek-web.mjs` 和三项模型表 CDP 脚本，分别检查请求体、SDK 序列化与热更新。

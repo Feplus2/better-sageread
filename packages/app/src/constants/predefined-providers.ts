@@ -229,6 +229,13 @@ export const predefinedProviders: ModelProvider[] = [
         contextWindow: 1_024_000,
         maxOutputTokens: 64_000,
       },
+      {
+        id: "hy4-flash",
+        name: "Hy4.1 Flash",
+        active: true,
+        contextWindow: 1_024_000,
+        maxOutputTokens: 64_000,
+      },
     ],
   },
   // ==================== 本地服务（OpenAI 兼容，免 Key） ====================

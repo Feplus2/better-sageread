@@ -1,3 +1,4 @@
+import { getWebAccess } from "@/services/deepseek-access";
 import { useWebSearchStore } from "@/store/web-search-store";
 import { invoke } from "@tauri-apps/api/core";
 import { tool } from "ai";
@@ -18,7 +19,7 @@ export const webSearchTool = tool({
 • 当前书籍索引无法回答、需要互联网补充的问题
 
 📊 **返回内容**：
-网页搜索结果列表，每条包含标题、链接和内容摘要。请基于摘要作答并注明来源链接。`,
+网页搜索结果列表，每条包含标题、链接和内容摘要。摘要不足时如可用请用 webFetch 核对原文，回答注明来源链接。`,
 
   inputSchema: z.object({
     reasoning: z.string().min(1).describe("调用此工具的原因，例如：'用户想了解这本书作者的最新动态'"),
@@ -37,12 +38,14 @@ export const webSearchTool = tool({
   }) => {
     try {
       const state = useWebSearchStore.getState();
-      // 批次 A：API Key 由 Rust 侧自 keyring 取（web-search:{provider}），前端不再传 key
+      const { active, useModelKey } = getWebAccess();
+      // 只传槽位选择，Key 由 Rust 侧从保管箱取出。
       const results = await invoke<WebSearchResult[]>("web_search", {
         query: question.trim(),
         maxResults: maxResults || 6,
         engine: state.engine,
-        provider: state.activeProvider,
+        provider: active,
+        ...(active === "deepseek" && useModelKey ? { useModelKey } : {}),
         searxngUrl: state.searxngUrl || undefined,
       });
 

@@ -75,6 +75,8 @@ use crate::core::{
         zotero_upsert_collection, zotero_upsert_paper_state,
     },
 };
+#[cfg(desktop)]
+use crate::core::web_search::deepseek::{image_search, read_web_image, web_fetch};
 use tauri::Manager;
 
 /// 移动端返回链终点：无事可退时退出应用（安卓返回键全交前端裁决，见 src/utils/android-back.ts）
@@ -360,6 +362,12 @@ pub fn run() {
             sync_get_ui_config,
             sync_update_prefs,
             web_search,
+            #[cfg(desktop)]
+            web_fetch,
+            #[cfg(desktop)]
+            image_search,
+            #[cfg(desktop)]
+            read_web_image,
             sciverse_search,
             // converter (PDF → EPUB)
             convert_pdf_to_epub,

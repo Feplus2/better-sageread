@@ -358,7 +358,12 @@ async function materializeEpubImage(
 }
 
 /** 仅解析已经切好的窗口；缺盘图片才按窗口 occurrence 读取对应 foliate blob。 */
-export async function resolveBookWindowImages(bookId: string, text: string, source: BookImageWindow): Promise<string> {
+export async function resolveBookWindowImages(
+  bookId: string,
+  text: string,
+  source: BookImageWindow,
+  onResolved?: (path: string) => void,
+): Promise<string> {
   if (!text || (!text.includes("![") && !/<img/i.test(text))) return text;
   try {
     const appData = (await appDataDir()).replace(/\\/g, "/").replace(/\/+$/, "");
@@ -366,6 +371,7 @@ export async function resolveBookWindowImages(bookId: string, text: string, sour
     const ctx: DocImageContext = {
       kind: "book",
       docDir,
+      onResolved,
       resolveOccurrence: async (ref, index) => {
         const segment = segmentAt(source, (source.windowStart ?? 0) + index);
         if (!segment) return null;

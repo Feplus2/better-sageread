@@ -1,4 +1,5 @@
 import type { RetrievalScope } from "@/constants/retrieval-scope";
+import { getWebAccess } from "@/services/deepseek-access";
 import { useLibraryStore } from "@/store/library-store";
 /**
  * 工具注册框架：按 Agent 角色（central / reader / paper）动态组装工具集。
@@ -43,6 +44,7 @@ import {
   vectorizeBookTool,
   writeFileTool,
 } from "./central";
+import { createImageSearchTool, createWebFetchTool } from "./deepseek-web";
 import { createGetDocumentInfoTool } from "./document/get-document-info";
 import { getDocumentToolMode } from "./document/mode";
 import { createReadDocumentTool } from "./document/read-document";
@@ -90,6 +92,8 @@ export interface ToolRegistration {
 export type AgentScope = "central" | "reader" | "paper";
 
 export interface ToolContext {
+  /** 本轮用户图片，留在工具闭包内，模型只能用序号请求反搜。 */
+  imageAttachments?: string[];
   bookId?: string;
   /** 论文助手：当前论文 id（books 表中 format='MARKDOWN' 的行） */
   paperId?: string;
@@ -402,6 +406,12 @@ export function getToolsForScope(agentScope: AgentScope, context?: ToolContext):
     }
   }
 
+  const { desktop: illustrations, toolsAvailable } = getWebAccess();
+  if (toolsAvailable) {
+    tools.webFetch = createWebFetchTool() as Tool;
+    tools.imageSearch = createImageSearchTool(context?.imageAttachments ?? []) as Tool;
+  }
+
   // 2.5 对话召回（上下文工厂，三 scope 通用）：有当前对话才注入——新对话首条消息时
   // currentThread 尚未建立，"本次对话"不存在，工具无意义（此时上下文里也没有可召回的早期内容）
   if (context?.threadId) {
@@ -431,6 +441,7 @@ export function getToolsForScope(agentScope: AgentScope, context?: ToolContext):
     // P1 通用阅读原语（DocRef + 锚点）：可读任意书/论文；searchLibrary 覆盖论文库
     if (useNewDocTools) {
       const readerDocCtx = {
+        illustrations,
         scope: "reader" as const,
         currentId: context.bookId,
         retrievalScope: context.retrievalScope,
@@ -446,6 +457,7 @@ export function getToolsForScope(agentScope: AgentScope, context?: ToolContext):
   // 4. 论文助手专属：基础层结构工具（始终可用，直接读 paper.md）+ 增强层语义检索（向量能力门控）
   if (agentScope === "paper" && context?.paperId) {
     const paperDocCtx = {
+      illustrations,
       scope: "paper" as const,
       currentId: context.paperId,
       retrievalScope: context.retrievalScope,
@@ -490,7 +502,7 @@ export function getToolsForScope(agentScope: AgentScope, context?: ToolContext):
 
   // 5.5 central 论文 extras 两种模式常驻；没有绑定论文，调用时必须显式传 doc=paper:<id>。
   if (agentScope === "central") {
-    const centralDocCtx = { scope: "central" as const };
+    const centralDocCtx = { scope: "central" as const, illustrations };
     tools.getCitations = createGetCitationsTool(undefined, centralDocCtx) as Tool;
     tools.getFigures = createGetFiguresTool(undefined, centralDocCtx) as Tool;
     if (useNewDocTools) {
@@ -513,6 +525,9 @@ export function getToolsForScope(agentScope: AgentScope, context?: ToolContext):
  */
 export function getToolDescriptions(agentScope: AgentScope): string[] {
   const descriptions: string[] = [];
+  if (getWebAccess().toolsAvailable) {
+    descriptions.push("- webFetch: 读取公开网页正文", "- imageSearch: 以文搜图或以图搜图");
+  }
 
   for (const reg of registry) {
     if (reg.scope === "shared" || reg.scope === agentScope) {

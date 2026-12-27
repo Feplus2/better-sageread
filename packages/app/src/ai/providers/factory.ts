@@ -1,3 +1,4 @@
+import { effectiveModelKey } from "@/services/deepseek-access";
 import { type SelectedModel, useProviderStore } from "@/store/provider-store";
 import { createAnthropic } from "@ai-sdk/anthropic";
 import { createDeepSeek } from "@ai-sdk/deepseek";
@@ -49,6 +50,8 @@ function thinkingOffPatch(
   modelId?: string,
 ): ((body: Record<string, unknown>) => void) | null {
   const id = (modelId ?? "").toLowerCase();
+  const capability = lookupCap(id);
+  if (capability?.transport === "switch" && capability.alwaysOn) return null;
   // DeepSeek V4：thinking 默认开启，thinking:{type:"disabled"} 关闭（官方文档）
   if (providerId === "deepseek")
     return (body) => {
@@ -71,11 +74,13 @@ function thinkingOffPatch(
       body.thinking = { type: "disabled" };
     };
   }
-  // Qwen（阿里 dashscope）：enable_thinking:false
-  if (host.includes("dashscope"))
+  // Qwen4 与原生 effort 型号沿用聊天分派，旧预算型号用开关。
+  if (host.includes("dashscope")) {
+    if (lookupCap(id)?.transport === "effort") return chatReasoningBodyPatch(providerId, baseUrl, id, "off");
     return (body) => {
       body.enable_thinking = false;
     };
+  }
   // Kimi（Moonshot）：K3 系列用顶层 reasoning_effort（low/high/max），K2.x 混合模型用 thinking disabled；
   // 思考专用型号（kimi-k2-thinking 等）关不掉，不下发
   if (host.includes("moonshot") || host.includes("kimi.com") || host.includes("kimi.ai")) {
@@ -88,7 +93,7 @@ function thinkingOffPatch(
       body.thinking = { type: "disabled" };
     };
   }
-  // 腾讯 TokenHub 混元（tokenhub.tencentmaas.com）：hy4 系可关 → disabled；其他恒思考型号 → 降最低档
+  // 腾讯 TokenHub：Hy4 系列支持关闭，其他恒思考型号按表取最低档。
   if (host.includes("tencentmaas")) {
     const cap = lookupCap(id);
     if (cap?.alwaysOn) {
@@ -457,7 +462,7 @@ export function createModelInstance(
   // 创建提供商实例
   const providerInstance = createProviderInstance({
     providerId,
-    apiKey: provider.apiKey,
+    apiKey: effectiveModelKey(provider),
     baseUrl: provider.baseUrl,
     apiStyle: provider.apiStyle,
     disableThinking: opts?.disableThinking,

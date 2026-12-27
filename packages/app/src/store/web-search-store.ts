@@ -16,6 +16,10 @@ interface WebSearchState {
   bochaKey: string;
   zhipuKey: string;
   deepseekKey: string;
+  /** 桌面端启动时开启，不持久化。旧版独立搜索 Key 保留自己的开关。 */
+  desktopWebTools: boolean;
+  deepseekEnabled?: boolean;
+  setDeepseekEnabled: (enabled: boolean) => void;
   tavilyKey: string;
   serperKey: string;
   /** 腾讯元宝搜索（WSA）服务 API KEY */
@@ -45,6 +49,15 @@ export const useWebSearchStore = create<WebSearchState>()(
       bochaKey: "",
       zhipuKey: "",
       deepseekKey: "",
+      desktopWebTools: false,
+      setDeepseekEnabled: (enabled) =>
+        set((state) => ({
+          deepseekEnabled: enabled,
+          activeProvider: !enabled && state.activeProvider === "deepseek" ? "builtin" : state.activeProvider,
+          enabledProviders: enabled
+            ? [...new Set<SearchProvider>([...state.enabledProviders, "deepseek"])]
+            : state.enabledProviders.filter((id) => id !== "deepseek"),
+        })),
       tavilyKey: "",
       serperKey: "",
       yuanbaoKey: "",
@@ -78,6 +91,7 @@ export const useWebSearchStore = create<WebSearchState>()(
         bochaKey: "",
         zhipuKey: "",
         deepseekKey: "",
+        deepseekEnabled: state.deepseekEnabled,
         tavilyKey: "",
         serperKey: "",
         yuanbaoKey: "",

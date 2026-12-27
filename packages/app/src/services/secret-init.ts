@@ -4,6 +4,7 @@ import { useProviderStore } from "@/store/provider-store";
 import { useSciverseStore } from "@/store/sciverse-store";
 import { useTTSStore } from "@/store/tts-store";
 import { useWebSearchStore } from "@/store/web-search-store";
+import { isMobile } from "@/utils/mobile";
 import { secretGetForRuntime, secretSet } from "./secret-service";
 
 /**
@@ -158,6 +159,14 @@ async function loadKeyringIntoMemory(): Promise<void> {
   if (tavily) webSearchStore.setTavilyKey(tavily);
   if (serper) webSearchStore.setSerperKey(serper);
   if (yuanbao) webSearchStore.setYuanbaoKey(yuanbao);
+  if (!isMobile) {
+    // 旧版已保存搜索 Key 但关了服务的用户，保留关闭选择。
+    useWebSearchStore.setState({
+      desktopWebTools: true,
+      deepseekEnabled:
+        webSearchStore.deepseekEnabled ?? (deepseek ? webSearchStore.enabledProviders.includes("deepseek") : undefined),
+    });
+  }
 
   // 科研搜索（Sciverse）
   const sciverseToken = await readSecret("sciverse", "token");

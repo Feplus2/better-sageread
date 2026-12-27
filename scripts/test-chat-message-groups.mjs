@@ -174,6 +174,30 @@ await test("reasoning、step-start 和短评论不打断两个工具的折叠组
   }
 });
 
+await test("长工具名与参数共用可收缩的摘要区，状态和展开箭头始终独立", async () => {
+  const name = "mcp_" + "library_search_".repeat(12);
+  const url = "https://example.org/" + "abcdef".repeat(20);
+  for (const running of [false, true]) {
+    const view = await render([
+      tool("webFetch", "a", { url }),
+      { ...tool("useTool", "b", { tool: name }), state: running ? "input-available" : "output-available" },
+    ]);
+    try {
+      const label = (running ? "正在调用" : "已调用") + " 2 个工具（读取网页、" + name + (running ? "…）" : "）");
+      const summary = Array.from(view.host.querySelectorAll("button > span[title]")).find((el) => el.title === label);
+      assert.ok(summary, "悬停应能看到未截断的调用状态与完整工具名");
+      assert.ok(summary.textContent.includes(url.slice(0, 40)));
+      assert.ok(summary.classList.contains("min-w-0") && summary.classList.contains("truncate"));
+      assert.ok(!summary.classList.contains("shrink-0"));
+      assert.ok(summary.previousElementSibling?.classList.contains("shrink-0"));
+      assert.ok(summary.nextElementSibling?.classList.contains("shrink-0"));
+      assert.equal(summary.parentElement.getAttribute("aria-expanded"), "false");
+    } finally {
+      await view.cleanup();
+    }
+  }
+});
+
 await test("折叠组展开后保持插段顺序且末段回答在组外", async () => {
   const view = await render([
     tool("readDocument", "a"),

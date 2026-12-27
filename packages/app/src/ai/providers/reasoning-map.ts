@@ -1,5 +1,5 @@
 /**
- * 聊天思考强度映射表 —— 枚举制（2026-08-28 定稿，最近更新 2026-11-28）。
+ * 聊天思考强度映射表 —— 枚举制（2026-08-28 定稿，最近更新 2026-12-27）。
  *
  * 用户可见档位 = 模型原生档位（不再经过 off/low/medium/high 四档映射）：
  * grok-4.6 支持 none/low/medium/high/xhigh → UI 直接呈现这五项；
@@ -18,6 +18,8 @@
  */
 import { type VersionedMapPayload, createMapRuntime } from "./maps/map-runtime";
 import bundledReasoningMap from "./maps/reasoning-map.json";
+import { modelSlug, stripModelDate } from "./model-slug";
+import type { ProviderProtocol } from "./protocol";
 
 export type ReasoningLevel = string;
 
@@ -94,11 +96,36 @@ export function getReasoningTransport(modelId: string | undefined): ReasoningTra
 }
 
 /** 获取模型支持的思考档位（effort 型 UI 渲染用）；switch 型返回 ["off","on"] */
-export function getReasoningOptions(modelId: string | undefined): string[] {
+export function getReasoningOptions(modelId: string | undefined, protocol?: ProviderProtocol): string[] {
   const cap = lookupCap(modelId ?? "");
   if (!cap) return []; // auto 型无选项
   if (cap.transport === "switch") return cap.alwaysOn ? [] : ["off", "on"];
+  if (protocol === "openai-chat" && modelSlug(modelId ?? "").startsWith("gpt-6.3-astra")) {
+    return cap.levels.filter((l) => l !== "max");
+  }
   return cap.levels;
+}
+
+/** 切模型后可能遗留开关、预算数字或另一家供应商的档位。保留开关语义，枚举只发送原生值。 */
+export function modelReasoningLevel(modelId: string, level: string, protocol?: ProviderProtocol): string {
+  const cap = lookupCap(modelId);
+  if (!cap || level === "auto" || cap.transport === "budget") return level;
+  if (cap.transport === "switch" && cap.alwaysOn) return "auto";
+  const slug = modelSlug(modelId);
+  const off = level === "off" || level === "none" || level === "0";
+  if (cap.transport === "switch") return off || level === "low" ? "off" : "on";
+  const levels = getReasoningOptions(modelId, protocol);
+  if (!levels.length) return level;
+  if (off) return cap.alwaysOn ? levels[0] : levels.includes("none") ? "none" : "off";
+  if (levels.includes(level)) return level;
+  if (level === "medium" && /^(deepseek-|qwen4-|doubao-seed-2[.-]2-|coze-2-2-)/.test(slug)) return "high";
+  if (level === "xhigh" && /^(doubao-seed-2[.-]2-|coze-2-2-)/.test(slug)) return "max";
+  if (/^\d+$/.test(level)) level = Number(level) <= 4096 ? "low" : "high";
+  if (level === "on" || !Object.hasOwn(LEVEL_RANK, level)) level = "high";
+  return clampReasoningLevel(
+    levels.filter((v) => v !== "none" && v !== "off"),
+    level,
+  );
 }
 
 /** budget 型的滑块上限（默认 32768） */
@@ -119,15 +146,15 @@ export function chatReasoningProviderOptions(
   providerId: string,
   modelId: string,
   level: ReasoningLevel,
+  protocol?: ProviderProtocol,
 ): Record<string, Record<string, any>> | undefined {
+  if (level === "auto") return undefined;
   const id = modelId.toLowerCase();
   const cap = lookupCap(id);
-  if (!cap || (cap.transport === "effort" && cap.levels.length === 0)) return undefined;
+  if (!cap || (cap.transport === "effort" && cap.levels.length === 0) || (cap.transport === "switch" && cap.alwaysOn))
+    return undefined;
   // 存量档位钳制（审计 P2-5）：persist 值不在型号原生档位内时钳到最近合法档，防直接下发 400
-  const lv =
-    cap.transport === "switch" && !cap.alwaysOn
-      ? clampReasoningLevel(["off", "on"], level)
-      : clampReasoningLevel(cap.levels, level);
+  const lv = modelReasoningLevel(id, level, protocol);
   const disabling = lv === "off" || lv === "none";
   const effectiveLevel =
     cap.transport === "effort" && disabling && providerId !== "openrouter"
@@ -164,6 +191,8 @@ export function chatReasoningProviderOptions(
         return { google: { thinkingConfig: { thinkingBudget: budget } } };
       }
       if (cap.transport === "effort") {
+        // 已装 SDK 对 thinkingLevel 的枚举止于 high。xhigh 由原生请求体补丁在校验后补上。
+        if (effectiveLevel === "xhigh") return undefined;
         return { google: { thinkingConfig: { thinkingLevel: effectiveLevel } } };
       }
       return undefined;
@@ -172,10 +201,9 @@ export function chatReasoningProviderOptions(
       // 按 transport 分派（审计 P2-4：此前一律 effort 直传，switch 的 "on" 与 budget 的
       // 数字串会被当成 effort 非法值下发）
       if (cap.transport === "effort") {
-        if (disabling && cap.offParam === "enable_thinking:false") {
+        if (disabling && cap.offParam === "enable_thinking:false")
           return { openrouter: { reasoning: { enabled: false } } };
-        }
-        const effort = effectiveLevel === "off" ? "low" : effectiveLevel === "on" ? "high" : effectiveLevel;
+        const effort = effectiveLevel === "off" ? (cap.levels.includes("off") ? "none" : "low") : effectiveLevel;
         return { openrouter: { reasoning: { effort } } };
       }
       if (cap.transport === "switch") {
@@ -218,20 +246,25 @@ export function chatReasoningBodyPatch(
   if (level === "auto") return null; // 不下发任何参数
   // OpenRouter 由 providerOptions 独占 reasoning，不能与通用中继补丁叠加。
   if (providerId === "openrouter") return null;
+  if (cap?.transport === "switch" && cap.alwaysOn) return null;
 
-  // 存量档位钳制（审计 P2-5）：deepseek 等无 medium 档型号上 persist 的 "medium" 必 400；
-  // 控制词（off/none/on）与数字串（budget 滑块）由 clamp 内部放行
-  if (providerId === "deepseek" && level === "medium" && cap?.transport === "effort" && cap.levels.includes("high")) {
-    level = "high";
-  }
-  if (cap?.transport === "switch" && !cap.alwaysOn) {
-    if (level === "low") level = "off";
-    if (level === "high") level = "on";
-  }
-  level = cap ? (clampReasoningLevel(cap.levels, level) as ReasoningLevel) : level;
-  // 恒思考型号不接受控制词：off/none 落到最低原生档（Gemini 4 Argon / MiniMax M3.1 Flash 等）
-  if (cap?.alwaysOn && (level === "off" || level === "none") && cap.levels.length > 0) {
-    level = cap.levels[0];
+  if (cap?.transport === "effort") level = modelReasoningLevel(id, level);
+  if (cap?.transport === "switch" && !cap.alwaysOn && (level === "low" || level === "high"))
+    level = modelReasoningLevel(id, level);
+  const slug = modelSlug(id);
+  if (cap?.levels.includes("xhigh") && level === "xhigh" && slug.startsWith("gemini-")) {
+    return (body) => {
+      if (!Array.isArray(body.contents)) {
+        body.reasoning_effort = level;
+        return;
+      }
+      body.generationConfig ??= {};
+      const config = body.generationConfig as Record<string, unknown>;
+      config.thinkingConfig ??= {};
+      const thinking = config.thinkingConfig as Record<string, unknown>;
+      Reflect.deleteProperty(thinking, "thinkingBudget");
+      thinking.thinkingLevel = level;
+    };
   }
 
   // DeepSeek
@@ -269,10 +302,9 @@ export function chatReasoningBodyPatch(
     }
     return null;
   }
-  // Qwen（dashscope）— Qwen4 用 enable_thinking + reasoning_effort；旧型号保留 budget 滑块
+  // 百炼 Qwen4 与 GLM 等有原生 effort；Qwen3.x 仍用 budget，二者不能同时发。
   if (host.includes("dashscope")) {
-    const normalizedModel = id.replace(/^[^/]*\//, "");
-    if (normalizedModel.startsWith("qwen4-") && cap?.transport === "effort") {
+    if (slug.startsWith("qwen4-") && cap?.transport === "effort") {
       if (level === "off" || level === "none") {
         return (body) => {
           body.enable_thinking = false;
@@ -284,6 +316,13 @@ export function chatReasoningBodyPatch(
         body.enable_thinking = true;
         body.reasoning_effort = level === "on" ? "high" : level;
         Reflect.deleteProperty(body, "thinking_budget");
+      };
+    }
+    if (cap?.transport === "effort" && cap.alwaysOn) {
+      return (body) => {
+        Reflect.deleteProperty(body, "thinking_budget");
+        Reflect.deleteProperty(body, "enable_thinking");
+        body.reasoning_effort = level;
       };
     }
     const budget = Number.parseInt(level, 10);
@@ -336,7 +375,7 @@ export function chatReasoningBodyPatch(
   if (host.includes("tencentmaas")) {
     if (!cap) return null;
     if (cap.alwaysOn) {
-      // alwaysOn 的混元型号：reasoning_effort 直传；当前 Hy4 系为下方可关闭 switch
+      // Hy4 preview：思考不可关，reasoning_effort 直传（low/high）
       return (body) => {
         body.reasoning_effort = level;
       };
@@ -358,6 +397,10 @@ export function chatReasoningBodyPatch(
   // 分派则思考参数从未真正下发（与混元 132252 同款缺口）
   if (host.includes("volces.com")) {
     if (!cap) return null;
+    if (cap.transport === "effort")
+      return (body) => {
+        body.reasoning_effort = level === "off" ? cap.offParam : level;
+      };
     if (cap.alwaysOn) return null; // 思考专用型（-thinking/evolving）不下发
     if (level === "off" || level === "none")
       return (body) => {
@@ -428,35 +471,30 @@ export function chatReasoningBodyPatch(
   return null;
 }
 
-/** OpenAI Responses 的思考参数：Qwen4/Kimi K3/Step/MiniMax M3.1 使用 reasoning.effort，而不是 Chat 的 reasoning_effort。 */
+/** 已核实支持 Responses reasoning.effort 和 Messages output_config.effort 的模型。 */
+function usesNativeEffort(modelId: string, cap?: ReasoningCapability): boolean {
+  if (cap?.transport !== "effort") return false;
+  return /^(?:kimi-k3|step-|minimax-m(?:3\.1|4)|qwen4-|doubao-seed-2[.-]2-|coze-2-2-)/.test(modelSlug(modelId));
+}
+
 export function responsesReasoningBodyPatch(
-  _providerId: string,
+  providerId: string,
   _baseUrl: string | undefined,
   modelId: string,
   level: ReasoningLevel,
 ): ReasoningBodyPatch | null {
-  if (level === "auto") return null;
+  if (level === "auto" || providerId === "openrouter") return null;
   const cap = lookupCap(modelId);
-  const normalizedModel = modelId.toLowerCase().replace(/^[^/]*\//, "");
-  const isQwen4 = normalizedModel.startsWith("qwen4-") && cap?.transport === "effort";
-  const usesEffort =
-    isQwen4 ||
-    ((normalizedModel.startsWith("kimi-k3") ||
-      normalizedModel.startsWith("step-") ||
-      normalizedModel.startsWith("minimax-m3.1")) &&
-      cap?.alwaysOn === true);
-  if (!usesEffort) return null;
-  const lv = cap ? clampReasoningLevel(cap.levels, level) : level;
-  const effective = cap?.alwaysOn && (lv === "off" || lv === "none") && cap.levels.length > 0 ? cap.levels[0] : lv;
+  if (!usesNativeEffort(modelId, cap) && !(providerId === "deepseek" && cap?.transport === "effort")) return null;
+  const lv = modelReasoningLevel(modelId, level);
+  const effort = lv === "off" ? (cap?.offParam === "minimal" ? "minimal" : "none") : lv;
   return (body) => {
     Reflect.deleteProperty(body, "reasoning_effort");
     Reflect.deleteProperty(body, "thinking");
     Reflect.deleteProperty(body, "output_config");
-    if (isQwen4) {
-      Reflect.deleteProperty(body, "enable_thinking");
-      Reflect.deleteProperty(body, "thinking_budget");
-    }
-    body.reasoning = { effort: effective === "on" ? "high" : effective === "off" ? "none" : effective };
+    Reflect.deleteProperty(body, "enable_thinking");
+    Reflect.deleteProperty(body, "thinking_budget");
+    body.reasoning = { ...(body.reasoning as Record<string, unknown>), effort };
   };
 }
 
@@ -466,8 +504,7 @@ export function responsesReasoningBodyPatch(
  * 背景：DeepSeek/Kimi/智谱/MiniMax 的 Anthropic 兼容端点没有 AI SDK 的 providerOptions 通道
  * （factory 走 fetch 包装），所以直接在 JSON 请求体上写 thinking 字段。
  * 实网验证：DeepSeek 支持 disabled / enabled+budget_tokens / adaptive；Kimi K2.x 支持 disabled。
- * Qwen4 可关闭思考，并按官方 Messages 契约用 output_config.effort；
- * Kimi K3/Step/MiniMax M3.1 恒思考，同样用 output_config.effort，off/none 夹到最低档。
+ * Kimi K3/Step/MiniMax M3.1 恒思考，按官方 Messages 契约用 output_config.effort；off/none 夹到最低档。
  */
 export function anthropicThinkingBodyPatch(
   providerId: string,
@@ -477,18 +514,12 @@ export function anthropicThinkingBodyPatch(
 ): ReasoningBodyPatch | null {
   if (level === "auto") return null;
   const cap = lookupCap(modelId);
-  const lv = cap ? clampReasoningLevel(cap.levels, level) : level;
+  if (cap?.transport === "switch" && cap.alwaysOn) return null;
+  const lv = cap?.transport === "effort" ? modelReasoningLevel(modelId, level) : level;
   // DeepSeek 的 Anthropic 兼容端点：thinking.budget_tokens 会被忽略，只有 output_config.effort 生效
   // （官方兼容表 2026-10-22 核实）。恒思考型号的 off/none 也夹到最低档后走 effort。
   const isDeepSeek = providerId === "deepseek" || /\.deepseek\.com/i.test(baseUrl ?? "");
-  const normalizedModel = modelId.toLowerCase().replace(/^[^/]*\//, "");
-  const isQwen4 = normalizedModel.startsWith("qwen4-") && cap?.transport === "effort";
-  const usesOutputConfig =
-    isQwen4 ||
-    ((normalizedModel.startsWith("kimi-k3") ||
-      normalizedModel.startsWith("step-") ||
-      normalizedModel.startsWith("minimax-m3.1")) &&
-      cap?.alwaysOn === true);
+  const usesOutputConfig = usesNativeEffort(modelId, cap);
 
   // 可关闭的型号：off/none 直接关思考（已实网验证 DeepSeek/Kimi）
   if ((lv === "off" || lv === "none") && !cap?.alwaysOn) {
@@ -563,13 +594,20 @@ export function auxThinkingLevel(cap: ReasoningCapability): string | undefined {
   return cap.levels[0];
 }
 
-/** 档位强度序（钳制用）：off/none < low < medium < high < max/xhigh */
-const LEVEL_RANK: Record<string, number> = { off: 0, none: 0, low: 1, medium: 2, high: 3, max: 4, xhigh: 4 };
+const LEVEL_RANK: Record<string, number> = {
+  off: 0,
+  none: 0,
+  minimal: 0.5,
+  low: 1,
+  medium: 2,
+  high: 3,
+  xhigh: 4,
+  max: 5,
+};
 
 /** 存量档位钳制（2026-08-30 审计 P2-5）：persist/历史值不在型号原生 levels 内时，钳到
  * 「不超过原档的最高可用档，没有更低则取最低档」——防换型号后 UI 显示无效档并直接下发 400。
- * 控制词（off/none/on/auto）与数字串（budget 滑块）原样放行；levels 为空（恒思考 switch）原样放行。
- * 可关闭 switch 用 off/on 归一旧枚举：low→off、high→on（Hy4 从 effort 改 switch 的升级兼容）。 */
+ * 控制词（off/none/on/auto）与数字串（budget 滑块）原样放行；levels 为空（switch 型）原样放行。 */
 export function clampReasoningLevel(levels: readonly string[], level: string): string {
   if (levels.length === 0 || levels.includes(level)) return level;
   if (levels.length === 2 && levels[0] === "off" && levels[1] === "on") {
@@ -591,11 +629,8 @@ export function clampReasoningLevel(levels: readonly string[], level: string): s
 /** 型号能力查询（factory 轻量任务分派共用；含作者前缀/日期快照归一，\d{6} 为豆包式六位日期） */
 export function lookupCap(modelId: string): ReasoningCapability | undefined {
   const table = runtime.current();
-  let slug = modelId.toLowerCase();
-  // OpenRouter/中转站的 "作者/" 前缀剥离（与 vision-map canonicalSlug 同源）：
-  // openai/gpt-5.6-luna → gpt-5.6-luna
-  if (slug.includes("/")) slug = slug.slice(slug.indexOf("/") + 1);
-  const stripped = slug.replace(/-(\d{4}-\d{2}-\d{2}|\d{8}|\d{6})$/, "");
+  const slug = modelSlug(modelId);
+  const stripped = stripModelDate(slug);
   return table[slug] ?? table[stripped] ?? findLongestPrefix(slug);
 }
 

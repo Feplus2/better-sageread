@@ -123,7 +123,25 @@
 
 **审计日志**：`{appData}/agent-audit/*.jsonl`（如 `mcp-stdio.jsonl`、`local-api.jsonl`、`tool-catalog.jsonl`）。所有写盘日志先过 `redact_secrets` 脱敏（`core/secrets/mod.rs:244-279`），脱敏模式清单与前端 `ai/utils/secret-patterns.ts` 保持一致。`full` 档静默放行写操作时也照写审计。`tool-catalog.jsonl` 是目录牌模式观测（P4-4）：describeTool/useTool 调用序列（时间戳+进程内单调 seq+工具名+参数键名，参数值绝不进日志），供复盘「查牌→执行」链路。
 
-**联网搜索**：`core/web_search.rs` 双通道——内置 HTML 爬取（Bing/百度/DuckDuckGo）+ API provider（Tavily/Serper/SearXNG），key 从 keyring 取；前端工具为 shared 的 `webSearch`。
+### 桌面端的联网工具与回答配图
+
+在「设置 → 模型提供商 → DeepSeek」或「设置 → 网络搜索 → DeepSeek 联网服务」任选一处填写官方 API Key。官方对话模型、搜索（含搜图）和网页抓取可共用这把 Key。两处都填写时各用各的，清空其中一处会恢复复用。自定义中转地址不参与复用。原先手动关闭联网服务的用户须重新打开开关。
+
+- **模型调用**在设置中选择官方 DeepSeek 后，刷新型号列表、对话和辅助模型都能使用共享 Key。若转换、翻译所用的 Chat 端点与选定的官方模型地址不匹配，应用会提示检查端点。
+- **普通搜索**沿用聊天框选定的引擎。要将 DeepSeek 用作普通网页搜索，可在联网服务卡片上设为网页搜索引擎，也可用聊天框的搜索菜单切换。其他引擎仍可选。
+- **读取链接**时，助手可对用户给出的公开网址调用 `webFetch`，或者在搜索摘要不足时核对原文。一次回答中可续读最近一页，返回标题、Markdown 正文片段和下一段偏移。不要提交带私人信息、登录凭据或访问令牌的链接。
+- **配图**由助手按问题判断。询问如何从外观辨认、比较或理解空间关系时，无需特意要求配图。助手优先用本书或论文的原图，缺少合适原图时可以调用 `imageSearch` 找外部示例。通常选一张，两个对象各选一张。单纯查询事实、计算或概括文字时默认不搜图。只有图注时，助手应说明依据。点击回答中的配图可以放大，外部图附来源页。只读本地书图无需开通 DeepSeek。
+- **以图搜图**可以使用公开图片 URL、本轮图片附件或本地图。上传本地图片前每次都会询问，指定区域时也会发送整张图片。公网链接、检索词和获准上传的图片会提交到 DeepSeek，相应调用按其服务规则计费。关闭联网服务后不再提供 DeepSeek 搜图和抓取工具。
+
+可用以下三种问题体验差异。
+
+1. 「用两句话概括这一节。」一般无需配图。
+2. 「书中图 3 在解释什么？把原图放在对应解释旁。」优先引用书内图片。
+3. 上传一张图片后问「这张图最初出自哪里？请帮我反向搜图，读一下最可信的来源页。」确认后搜图，需要时读网页核对。
+
+开发时可运行 `node scripts/test-deepseek-web.mjs` 和 Rust 的 `cargo test --lib web_search`。三个桌面助手均通过 `registry.ts` 获得工具。消息保留工具返回的图片引用，文献图从本机读取，已采用或查看的网络图缓存在应用附件目录。临时下载链接不写入消息。未缓存的链接失效后仍可根据图注和来源页查找。Markdown、HTML、PNG 导出按需嵌入图片，缺图、SVG 或超出 32 MiB 图片预算时保留图注及来源。
+
+接口见 [DeepSeek 搜索及图片链接说明](https://api-docs.deepseek.com/zh-cn/guides/search/) 和 [Fetch](https://api-docs.deepseek.com/zh-cn/api/fetch/)。
 
 **科研搜索（Sciverse，2026-09-05 起）**：`core/sciverse.rs` 走 OpenDataLab 科学证据数据层（`https://api.sciverse.space`，Bearer Token 从 keyring `sciverse:token` 取，前端不传密钥）；前端工具为 shared 的 `sciverseSearch`（`ai/tools/sciverse-search.ts`），返回带论文标题/页码/偏移坐标的原文证据片段。设置页「科研搜索」开关+Token（`settings/sciverse-settings.tsx`），未启用时工具报错引导开启；结果查看器 `tools/sciverse-viewer.tsx` 与 webSearch 同链路（目录牌转发卡在 prompt-kit/tool.tsx 的 effectiveType 还原）。工具分工口径：学术证据检索走它，通用网页/实时资讯仍走 webSearch（两边 description 与三个 scope 的系统策略段均已互相标注）。
 
