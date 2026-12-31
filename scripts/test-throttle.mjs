@@ -33,15 +33,18 @@ writeFileSync(
 );
 
 const nullComponent = (name) => `export function ${name}() { return null; }`;
+// Render ApiConfigSection inside React. Its access checks use store hooks.
+const captureControl = (name) =>
+  'export function ' + name + '(props) { globalThis.__apiControls?.push(props); return null; }';
 const stubs = new Map([
-  ["@/components/ui/button", nullComponent("Button")],
+  ["@/components/ui/button", captureControl("Button")],
   ["@/components/ui/input", nullComponent("Input")],
   ["@/components/ui/label", nullComponent("Label")],
   ["@/components/ui/switch", nullComponent("Switch")],
   [
     "@/components/ui/select",
     ["Select", "SelectContent", "SelectItem", "SelectTrigger", "SelectValue"]
-      .map((name) => nullComponent(name))
+      .map((name) => (name === "Select" ? captureControl(name) : nullComponent(name)))
       .join("\n"),
   ],
   ["./secret-input", "export default function SecretInput() { return null; }"],
@@ -51,7 +54,10 @@ const stubs = new Map([
   ],
   ["./models-management", "export default function ModelsManagement(props) { globalThis.__modelsManagementProps = props; return null; }"],
   ["./settings-dialog", nullComponent("ProviderIcons")],
-  ["@/store/provider-store", "export const useProviderStore = () => globalThis.__providerStoreState;"],
+  [
+    "@/store/provider-store",
+    "export const useProviderStore = (select = (s) => s) => select(globalThis.__providerStoreState);",
+  ],
   [
     "@/services/provider-service",
     "export async function fetchModelCatalog(...args) { globalThis.__catalogArgs = args; return []; } export async function filterChatModels() { return []; }",
@@ -238,35 +244,31 @@ const makeProvider = (baseUrl = ZHIPU_CHAT) => ({
   },
   models: [],
 });
-function findElement(node, predicate) {
-  if (Array.isArray(node)) {
-    for (const child of node) {
-      const found = findElement(child, predicate);
-      if (found) return found;
-    }
-    return null;
-  }
-  if (!node || typeof node !== "object") return null;
-  if (predicate(node)) return node;
-  return findElement(node.props?.children, predicate);
-}
 function captureApiConfig(provider) {
   const updates = [];
-  const tree = lib.ApiConfigSection({
-    provider,
-    onFieldsChange: (partial) => updates.push(partial),
-    onFieldChange: (field, value) => updates.push({ [field]: value }),
-  });
-  return { tree, updates };
+  const controls = [];
+  globalThis.__apiControls = controls;
+  globalThis.__providerStoreState = { modelProviders: [provider] };
+  try {
+    lib.renderToStaticMarkup(
+      lib.createElement(lib.ApiConfigSection, {
+        provider,
+        onFieldsChange: (partial) => updates.push(partial),
+      }),
+    );
+    return { controls, updates };
+  } finally {
+    delete globalThis.__apiControls;
+    delete globalThis.__providerStoreState;
+  }
 }
 
 console.log("[2] 端点协议与地址原子提交");
 const switched = captureApiConfig(makeProvider());
-const endpointSelect = findElement(
-  switched.tree,
-  (node) => node.props?.value === "openai-chat" && typeof node.props?.onValueChange === "function",
+const endpointSelect = switched.controls.find(
+  (p) => p.value === "openai-chat" && typeof p.onValueChange === "function",
 );
-if (endpointSelect) endpointSelect.props.onValueChange("anthropic-messages");
+endpointSelect?.onValueChange("anthropic-messages");
 check(
   "切换端点一次提交 apiStyle + baseUrl",
   isDeepStrictEqual(switched.updates, [{ apiStyle: "anthropic-messages", baseUrl: ZHIPU_ANTHROPIC }]),
@@ -274,11 +276,8 @@ check(
 );
 
 const reset = captureApiConfig(makeProvider("https://relay.example.com/v1"));
-const resetButton = findElement(
-  reset.tree,
-  (node) => node.props?.children === "恢复预置端点" && typeof node.props?.onClick === "function",
-);
-if (resetButton) resetButton.props.onClick();
+const resetButton = reset.controls.find((p) => p.children === "恢复预置端点" && typeof p.onClick === "function");
+resetButton?.onClick();
 check(
   "恢复预置端点一次提交 apiStyle + baseUrl",
   isDeepStrictEqual(reset.updates, [{ apiStyle: "openai-chat", baseUrl: ZHIPU_CHAT }]),

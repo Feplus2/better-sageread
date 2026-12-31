@@ -68,14 +68,17 @@ const ctx = (content) => ({ bookId: "t", viewSettings: {}, content, transformers
 {
   const r = await rawmathTransformer.transform(ctx("<p>可以用 \\(|f(x) - A| &lt; \\epsilon\\) 来表达</p>"));
   ok("行内含 &lt; 渲染", r.includes('class="katex"') && !r.includes("\\("), r.slice(0, 200));
-  ok("行内公式外包 span", r.includes('<span class="sageread-rawmath">'));
+  ok("行内公式保留可引用的源码", r.includes('<span class="sageread-rawmath" data-latex="|f(x) - A| &lt; \\epsilon">'));
   ok("注入样式", r.includes('id="sageread-rawmath-katex"'));
 }
 
 // 3) 行间公式 → div + katex-display
 {
   const r = await rawmathTransformer.transform(ctx("<p>\\[\\qquad = 1 + \\frac{1}{2^{n}} &lt; 3,\\]</p>"));
-  ok("行间渲染 display", r.includes("katex-display") && r.includes('<div class="sageread-rawmath">'));
+  ok(
+    "行间渲染 display 并保留源码",
+    r.includes("katex-display") && r.includes('<div class="sageread-rawmath" data-latex="\\qquad = 1 + \\frac{1}{2^{n}} &lt; 3,">'),
+  );
 }
 
 // 4) MathML（m:math）内部不动，外部公式照渲染
