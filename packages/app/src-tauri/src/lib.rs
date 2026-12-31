@@ -1,6 +1,9 @@
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 
 mod core;
+#[path = "core/mobile_share.rs"]
+mod mobile_share;
+use crate::mobile_share::{mobile_finish_open_epub_intent, mobile_take_pending_epub};
 use crate::core::{
     agent_ws::commands::{
         agent_edit_file, agent_list_dir, agent_preview_resolve_path, agent_read_file,
@@ -415,6 +418,8 @@ pub fn run() {
             proxy_test,
             // 移动端返回链终点（android-back.ts 无事可退时调用）
             mobile_exit_app,
+            mobile_take_pending_epub,
+            mobile_finish_open_epub_intent,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

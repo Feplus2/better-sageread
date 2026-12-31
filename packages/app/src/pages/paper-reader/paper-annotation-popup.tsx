@@ -1,7 +1,10 @@
+import { MobileHighlightSheet, MobileSelectionPill } from "@/components/mobile/mobile-selection-ui";
 import { Textarea } from "@/components/ui/textarea";
 import { HIGHLIGHT_COLOR_HEX } from "@/services/constants";
 import { useAppSettingsStore } from "@/store/app-settings-store";
+import { useChatDraftStore } from "@/store/chat-draft-store";
 import type { BookNote, HighlightColor, HighlightStyle } from "@/types/book";
+import { isMobile } from "@/utils/mobile";
 import { ask } from "@tauri-apps/plugin-dialog";
 import clsx from "clsx";
 import { Check, MessageSquarePlus, Quote } from "lucide-react";
@@ -11,6 +14,7 @@ import { FaCheckCircle } from "react-icons/fa";
 import { FiCopy } from "react-icons/fi";
 import { PiHighlighterFill } from "react-icons/pi";
 import { RiDeleteBinLine } from "react-icons/ri";
+import { toast } from "sonner";
 
 /** 弹窗尺寸（位置计算用；宽度按状态自适应：选区态只有三个按钮，已有标注态才需容纳笔触+颜色行约 260px） */
 export const PAPER_ANNO_POPUP_WIDTH = 272;
@@ -42,6 +46,11 @@ export interface PaperAnnotationPopupProps {
   /** 删除已有标注 */
   onDelete?: () => void;
   onClose: () => void;
+  /** 移动端扩展回调 */
+  onSelectColorHighlight?: (color: HighlightColor) => void;
+  onQuickNote?: () => void;
+  selectedText?: string;
+  mobileBookId?: string;
 }
 
 /**
@@ -66,6 +75,10 @@ export function PaperAnnotationPopup({
   onSaveNote,
   onDelete,
   onClose,
+  onSelectColorHighlight,
+  onQuickNote,
+  selectedText,
+  mobileBookId,
 }: PaperAnnotationPopupProps) {
   const { settings, setSettings } = useAppSettingsStore();
   const globalReadSettings = settings.globalReadSettings;
@@ -148,6 +161,59 @@ export function PaperAnnotationPopup({
   // 与书籍 PopupButton 同款按钮样式
   const buttonClass =
     "flex h-6 min-w-6 cursor-pointer items-center justify-center gap-1 rounded p-0 px-1 transition-colors duration-200 hover:bg-accent hover:text-accent-foreground";
+
+  if (isMobile) {
+    if (annotation) {
+      return (
+        <MobileHighlightSheet
+          open
+          quote={annotation.text ?? ""}
+          color={(annotation.color ?? "yellow") as HighlightColor}
+          note={annotation.note ?? ""}
+          onChangeColor={(color) => onChangeStyleColor("highlight", color)}
+          onSaveNote={onSaveNote}
+          onDelete={() => {
+            onDelete?.();
+            toast.success("已移除划线");
+          }}
+          onClose={onClose}
+        />
+      );
+    }
+    const handleMobileQuote = () => {
+      if (mobileBookId && selectedText) {
+        const result = useChatDraftStore.getState().addReferenceWithDraft(`paper:${mobileBookId}`, selectedText);
+        window.getSelection()?.removeAllRanges();
+        onClose();
+        if (result) {
+          toast.success(`已加入 ⟦引用${result.markerNum}⟧（可继续选下一段）`, {
+            action: {
+              label: "去提问",
+              onClick: () =>
+                window.dispatchEvent(new CustomEvent("mobile-open-ai-panel", { detail: { bookId: mobileBookId } })),
+            },
+          });
+        }
+        return;
+      }
+      onQuoteToChat();
+    };
+    return (
+      <MobileSelectionPill
+        x={x + PAPER_ANNO_POPUP_WIDTH_COMPACT / 2}
+        y={y + PAPER_ANNO_POPUP_HEIGHT}
+        highlightDisabled={highlightDisabled}
+        onSelectColor={(color) => (onSelectColorHighlight ? onSelectColorHighlight(color) : onHighlight())}
+        onCopy={onCopy}
+        onQuote={handleMobileQuote}
+        onNote={() => {
+          onQuickNote?.();
+          onClose();
+        }}
+        onClose={onClose}
+      />
+    );
+  }
 
   return createPortal(
     <div

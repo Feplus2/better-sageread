@@ -4,6 +4,7 @@ import { formatAttachmentSize } from "@/hooks/use-chat-state";
 import { useChatSettingsStore } from "@/store/chat-settings-store";
 import { type AgentScope, useQuickCommandStore } from "@/store/quick-command-store";
 import type { ChatReference, FileAttachment, ImageAttachment } from "@/types/message";
+import { isMobilePlatform } from "@/utils/mobile";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { ArrowUp, FileText, Paperclip, Quote, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
@@ -169,7 +170,7 @@ export function ChatInputArea({
   // 聊天页 = 全局助手（central），阅读侧边栏 = 阅读助手（reader）；宿主可用 agentScope prop 覆盖（如论文面板传 paper）
   const agentScope = agentScopeProp ?? (isChatPage ? "central" : "reader");
   const quickActions = commands
-    .filter((c) => c.visible && c.scope.includes(agentScope))
+    .filter((c) => c.visible && c.scope.includes(agentScope) && (!isMobilePlatform || c.id !== "qc-central-4"))
     .sort((a, b) => a.sortOrder - b.sortOrder);
 
   const handleQuickPrompt = (prompt: string) => {
@@ -264,12 +265,24 @@ export function ChatInputArea({
             </div>
           )}
           {isChatPage && (
-            <div className="flex items-center justify-between gap-2 py-2">
+            <div
+              className={
+                isMobilePlatform
+                  ? "flex flex-col items-start gap-2 py-2"
+                  : "flex items-center justify-between gap-2 py-2"
+              }
+            >
               <div className="flex items-center gap-2">
                 <ContextPopover activeBookId={activeBookId} setActiveBookId={setActiveBookId} />
-                <WorkspaceChip {...(workspace ?? { hostId: "central", scope: "central" })} />
+                {!isMobilePlatform && <WorkspaceChip {...(workspace ?? { hostId: "central", scope: "central" })} />}
               </div>
-              <div className="flex flex-wrap items-center gap-2 ">
+              <div
+                className={
+                  isMobilePlatform
+                    ? "flex w-full flex-wrap items-center justify-start gap-2"
+                    : "flex flex-wrap items-center gap-2 "
+                }
+              >
                 {quickActions.map(({ id, label, prompt, icon }) => {
                   const Icon = getCommandIcon(icon);
                   return (
@@ -391,7 +404,7 @@ export function ChatInputArea({
               </PromptInputAction>
               <SearchEngineSelector />
               <ReasoningLevelSelector />
-              {workspace && !isChatPage && <WorkspaceChip {...workspace} />}
+              {workspace && !isChatPage && !isMobilePlatform && <WorkspaceChip {...workspace} />}
             </div>
 
             <PromptInputAction tooltip={status === "ready" ? "发送" : "停止"} side="top">

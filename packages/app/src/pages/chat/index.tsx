@@ -26,6 +26,7 @@ import { useChatSettingsStore } from "@/store/chat-settings-store";
 import { usePreviewStore } from "@/store/preview-store";
 import { useQuickCommandStore } from "@/store/quick-command-store";
 import { useThemeStore } from "@/store/theme-store";
+import { isMobilePlatform } from "@/utils/mobile";
 import { Brain, History, MessageCirclePlus, Paperclip, StretchHorizontal, X } from "lucide-react";
 import { ArrowUp } from "lucide-react";
 import { Resizable } from "re-resizable";
@@ -110,7 +111,7 @@ const EmptyState = memo(
                     </Button>
                   </PromptInputAction>
                   <SearchEngineSelector />
-                  <WorkspaceChip hostId="central" scope="central" />
+                  {!isMobilePlatform && <WorkspaceChip hostId="central" scope="central" />}
                 </div>
 
                 <Button
@@ -344,19 +345,23 @@ function ChatPage() {
               <ModelSelector selectedModel={selectedModel} onModelSelect={setSelectedModel} className="max-w-60" />
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <WorkspaceOpenButton hostId="central" scope="central" />
-              {/* 宽版布局快捷切换：消息列/输入区放宽至自适应版面宽度（用户 2026-08-09 拍板：仅全局助手提供） */}
-              <Button
-                variant="ghost"
-                size="icon"
-                title={wideChatLayout ? "切换到标准布局" : "切换到宽版布局"}
-                className={`size-8 rounded-full hover:bg-accent hover:text-accent-foreground ${
-                  wideChatLayout ? "text-primary" : "text-neutral-600 dark:text-neutral-100"
-                }`}
-                onClick={() => setWideChatLayout(!wideChatLayout)}
-              >
-                <StretchHorizontal className="size-5" />
-              </Button>
+              {!isMobilePlatform && (
+                <>
+                  <WorkspaceOpenButton hostId="central" scope="central" />
+                  {/* 宽版布局快捷切换：消息列/输入区放宽至自适应版面宽度（用户 2026-08-09 拍板：仅全局助手提供） */}
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    title={wideChatLayout ? "切换到标准布局" : "切换到宽版布局"}
+                    className={`size-8 rounded-full hover:bg-accent hover:text-accent-foreground ${
+                      wideChatLayout ? "text-primary" : "text-neutral-600 dark:text-neutral-100"
+                    }`}
+                    onClick={() => setWideChatLayout(!wideChatLayout)}
+                  >
+                    <StretchHorizontal className="size-5" />
+                  </Button>
+                </>
+              )}
               <Button
                 variant="ghost"
                 size="icon"

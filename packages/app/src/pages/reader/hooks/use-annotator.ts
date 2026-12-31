@@ -2,7 +2,7 @@ import { createBookNote, deleteBookNote, updateBookNote } from "@/services/book-
 import { iframeService } from "@/services/iframe-service";
 import { useAppSettingsStore } from "@/store/app-settings-store";
 import { useLayoutStore } from "@/store/layout-store";
-import type { HighlightColor, HighlightStyle } from "@/types/book";
+import type { BookNote, HighlightColor, HighlightStyle } from "@/types/book";
 import { type Position, type TextSelection, getPopupPosition, getPosition } from "@/utils/sel";
 import { useQueryClient } from "@tanstack/react-query";
 import * as CFI from "foliate-js/epubcfi.js";
@@ -87,15 +87,17 @@ export const useAnnotator = ({ bookId }: UseAnnotatorProps) => {
   }, [selection, handleDismissPopupAndSelection]);
 
   const handleHighlight = useCallback(
-    async (update = false) => {
-      if (!selection || !selection.text) return;
+    async (update = false, overrideColor?: HighlightColor): Promise<BookNote | undefined> => {
+      if (!selection || !selection.text) return undefined;
       setHighlightOptionsVisible(true);
       const { booknotes: annotations = [] } = config;
       const cfi = view?.getCFI(selection.index, selection.range);
-      if (!cfi) return;
+      if (!cfi) return undefined;
 
-      const style = settings.globalReadSettings.highlightStyle;
-      const color = settings.globalReadSettings.highlightStyles[style];
+      const style = overrideColor ? "highlight" : settings.globalReadSettings.highlightStyle;
+      const color = overrideColor ?? settings.globalReadSettings.highlightStyles[style];
+      setSelectedStyle(style);
+      setSelectedColor(color);
 
       const existingAnnotation = annotations.find(
         (annotation) => annotation.cfi === cfi && annotation.type === "annotation" && !annotation.deletedAt,
@@ -103,7 +105,7 @@ export const useAnnotator = ({ bookId }: UseAnnotatorProps) => {
 
       try {
         if (existingAnnotation) {
-          if (update) {
+          if (update || overrideColor) {
             const updatedAnnotation = await updateBookNote(existingAnnotation.id, {
               style,
               color,
@@ -122,56 +124,84 @@ export const useAnnotator = ({ bookId }: UseAnnotatorProps) => {
               await store.getState().saveConfig(updatedConfig);
             }
             queryClient.invalidateQueries({ queryKey: ["annotations", bookId] });
-          } else {
-            await deleteBookNote(existingAnnotation.id);
-            const updatedAnnotations = annotations.filter((ann) => ann.id !== existingAnnotation.id);
-            const updatedConfig = store.getState().updateBooknotes(updatedAnnotations);
-
-            view?.addAnnotation(existingAnnotation, true);
-
-            setShowAnnotPopup(false);
-
-            if (updatedConfig) {
-              await store.getState().saveConfig(updatedConfig);
-            }
-
-            queryClient.invalidateQueries({ queryKey: ["annotations", bookId] });
+            return updatedAnnotation;
           }
-        } else {
-          const ctx = getContextByRange(selection.range, 50);
-          const newAnnotation = await createBookNote({
-            bookId,
-            type: "annotation",
-            cfi,
-            style,
-            color,
-            text: selection.text,
-            note: "",
-            context: {
-              before: ctx.before,
-              after: ctx.after,
-            },
-          });
-
-          const updatedAnnotations = [...annotations, newAnnotation];
+          await deleteBookNote(existingAnnotation.id);
+          const updatedAnnotations = annotations.filter((ann) => ann.id !== existingAnnotation.id);
           const updatedConfig = store.getState().updateBooknotes(updatedAnnotations);
 
-          view?.addAnnotation(newAnnotation);
-          setSelection({ ...selection, annotated: true });
+          view?.addAnnotation(existingAnnotation, true);
+
+          setShowAnnotPopup(false);
 
           if (updatedConfig) {
             await store.getState().saveConfig(updatedConfig);
           }
 
           queryClient.invalidateQueries({ queryKey: ["annotations", bookId] });
+          return undefined;
         }
+        const ctx = getContextByRange(selection.range, 50);
+        const newAnnotation = await createBookNote({
+          bookId,
+          type: "annotation",
+          cfi,
+          style,
+          color,
+          text: selection.text,
+          note: "",
+          context: {
+            before: ctx.before,
+            after: ctx.after,
+          },
+        });
+
+        const updatedAnnotations = [...annotations, newAnnotation];
+        const updatedConfig = store.getState().updateBooknotes(updatedAnnotations);
+
+        view?.addAnnotation(newAnnotation);
+        setSelection({ ...selection, annotated: true });
+
+        if (updatedConfig) {
+          await store.getState().saveConfig(updatedConfig);
+        }
+
+        queryClient.invalidateQueries({ queryKey: ["annotations", bookId] });
+        return newAnnotation;
       } catch (error) {
         console.error("Failed to handle highlight:", error);
         toast.error("Failed to save annotation");
+        return undefined;
       }
     },
     [selection, config, view, settings, bookId, store, queryClient],
   );
+
+  const handleDeleteAnnotation = useCallback(async () => {
+    if (!selection) return;
+    const { booknotes: annotations = [] } = config;
+    const cfi = view?.getCFI(selection.index, selection.range);
+    if (!cfi) return;
+    const existingAnnotation = annotations.find(
+      (annotation) => annotation.cfi === cfi && annotation.type === "annotation" && !annotation.deletedAt,
+    );
+    if (!existingAnnotation) return;
+    try {
+      await deleteBookNote(existingAnnotation.id);
+      const updatedAnnotations = annotations.filter((ann) => ann.id !== existingAnnotation.id);
+      const updatedConfig = store.getState().updateBooknotes(updatedAnnotations);
+      view?.addAnnotation(existingAnnotation, true);
+      if (updatedConfig) {
+        await store.getState().saveConfig(updatedConfig);
+      }
+      queryClient.invalidateQueries({ queryKey: ["annotations", bookId] });
+      handleDismissPopupAndSelection();
+      toast.success("已移除划线");
+    } catch (error) {
+      console.error("Failed to delete annotation:", error);
+      toast.error("移除划线失败");
+    }
+  }, [bookId, config, handleDismissPopupAndSelection, queryClient, selection, store, view]);
 
   // Ask AI：选中文本作为 quote 注入当前书籍 AI 会话输入框（不自动发送）
   const handleQuoteToChat = useCallback(() => {
@@ -202,9 +232,10 @@ export const useAnnotator = ({ bookId }: UseAnnotatorProps) => {
   }, [selection, commentOpen, config, view]);
 
   // 保存评论：仅在"已有标注"回显态开放，更新 book_notes.note
-  const handleSaveComment = useCallback(async () => {
-    if (!selection || !selection.text) return;
-    const note = commentDraft.trim();
+  const handleSaveComment = useCallback(
+    async (overrideNote?: string) => {
+      if (!selection) return;
+      const note = (overrideNote !== undefined ? overrideNote : commentDraft).trim();
     const { booknotes: annotations = [] } = config;
     const cfi = view?.getCFI(selection.index, selection.range);
     if (!cfi) return;
@@ -222,11 +253,11 @@ export const useAnnotator = ({ bookId }: UseAnnotatorProps) => {
         await store.getState().saveConfig(updatedConfig);
       }
       queryClient.invalidateQueries({ queryKey: ["annotations", bookId] });
-      toast.success("评论已保存");
+      toast.success("已保存批注");
       handleDismissPopupAndSelection();
     } catch (error) {
       console.error("Failed to save comment:", error);
-      toast.error("保存评论失败");
+      toast.error("保存批注失败");
     }
   }, [selection, commentDraft, config, view, bookId, store, queryClient, handleDismissPopupAndSelection]);
 
@@ -312,5 +343,6 @@ export const useAnnotator = ({ bookId }: UseAnnotatorProps) => {
     handleQuoteToChat,
     handleToggleComment,
     handleSaveComment,
+    handleDeleteAnnotation,
   };
 };

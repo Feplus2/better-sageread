@@ -38,7 +38,7 @@ function flattenToc(
 }
 
 /** 书籍侧笔记 tab：从 reader store 装配当前位置（CFI + 章节标题 + sectionId），跳转走 goTo 降级链 */
-const BookNotes = ({ bookId }: { bookId: string }) => {
+export const BookNotes = ({ bookId }: { bookId: string }) => {
   const view = useReaderStore((state) => state.view);
   const location = useReaderStore((state) => state.location);
   const progress = useReaderStore((state) => state.progress);

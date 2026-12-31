@@ -49,9 +49,11 @@ import { usePaperTaskStore } from "@/store/paper-task-store";
 import { useTaskCenterStore } from "@/store/task-center-store";
 import { useThemeStore } from "@/store/theme-store";
 import type { Note, NoteLocation, NoteTocItem } from "@/types/note";
+import { isMobilePlatform } from "@/utils/mobile";
 import { conflictReasonText, paperConflicts } from "@/utils/paper-conflict";
 import { appDataDir, join } from "@tauri-apps/api/path";
 import { readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
+import { ChevronLeft, List, NotebookPen, Sparkles } from "lucide-react";
 import { Resizable } from "re-resizable";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
@@ -101,8 +103,10 @@ function PaperReaderView({ paperId, title, viewSleeping = false }: PaperReaderVi
   const [markdown, setMarkdown] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   // 面板开关默认值与书籍阅读区一致：左侧笔记面板默认收起、右侧 AI 面板默认展开
+  // 移动端 AI 是整页子页而非侧栏：默认收起，正文优先
   const [notesOpen, setNotesOpen] = useState(false);
-  const [chatOpen, setChatOpen] = useState(true);
+  const [chatOpen, setChatOpen] = useState(!isMobilePlatform);
+  const [mobilePanel, setMobilePanel] = useState<null | "toc">(null);
   const [currentHeading, setCurrentHeading] = useState<{ id: string; text: string } | null>(null);
   const [toc, setToc] = useState<TocItem[]>([]);
   // 本文内搜索（非对话内搜索）：状态在此，高亮/定位在 PaperReader，UI 在 PaperHeaderBar
@@ -694,6 +698,31 @@ function PaperReaderView({ paperId, title, viewSleeping = false }: PaperReaderVi
     [toc],
   );
 
+  const notepadPanel = (
+    <PaperNotepadPanel
+      annotations={annotations}
+      paperId={paperId}
+      paperTitle={title}
+      markdown={markdown}
+      onLocateQuotes={(quotes) => paperReaderRef.current?.locateQuotes(quotes) ?? quotes.map(() => null)}
+      onCreateAiAnnotations={createAiAnnotations}
+      onClearAiAnnotations={clearAiAnnotations}
+      onLocateAnnotation={setFocusAnnotationId}
+      paperDir={paperDir ?? ""}
+      translationMap={translationMap}
+      onLocateFigure={handleLocateFigure}
+      noteLocation={noteLocation}
+      noteTocItems={noteTocItems}
+      onLocateNote={handleLocateNote}
+      onUpdateNote={(id, note) => updateAnnotation(id, { note })}
+      onDeleteAnnotation={deleteAnnotation}
+      onToggleStar={toggleStar}
+      onDeleteAnnotations={deleteAnnotations}
+    />
+  );
+
+  const chatPanel = <PaperChatPanel paperId={paperId} paperTitle={title} />;
+
   // 笔记面板（位置/宽度边界与书籍 Notepad 一致，可拖拽调宽、可折叠；swap 时换手柄与间隙方向）
   // 批次 4：经 MotionSidebar 滑入滑出（冻结式）——触发语义与终态布局不变
   const notepadSidebar = (
@@ -730,26 +759,7 @@ function PaperReaderView({ paperId, title, viewSleeping = false }: PaperReaderVi
           data-region="notepad-panel"
           className={swapSidebars ? `ml-1 ${sidebarHeightClass}` : `mr-1 ${sidebarHeightClass}`}
         >
-          <PaperNotepadPanel
-            annotations={annotations}
-            paperId={paperId}
-            paperTitle={title}
-            markdown={markdown}
-            onLocateQuotes={(quotes) => paperReaderRef.current?.locateQuotes(quotes) ?? quotes.map(() => null)}
-            onCreateAiAnnotations={createAiAnnotations}
-            onClearAiAnnotations={clearAiAnnotations}
-            onLocateAnnotation={setFocusAnnotationId}
-            paperDir={paperDir ?? ""}
-            translationMap={translationMap}
-            onLocateFigure={handleLocateFigure}
-            noteLocation={noteLocation}
-            noteTocItems={noteTocItems}
-            onLocateNote={handleLocateNote}
-            onUpdateNote={(id, note) => updateAnnotation(id, { note })}
-            onDeleteAnnotation={deleteAnnotation}
-            onToggleStar={toggleStar}
-            onDeleteAnnotations={deleteAnnotations}
-          />
+          {notepadPanel}
         </div>
       </Resizable>
     </MotionSidebar>
@@ -791,11 +801,221 @@ function PaperReaderView({ paperId, title, viewSleeping = false }: PaperReaderVi
             swapSidebars ? `mr-1 ${sidebarHeightClass} rounded-md` : `m-1 mt-0 ${sidebarHeightClass} rounded-md`
           }
         >
-          <PaperChatPanel paperId={paperId} paperTitle={title} />
+          {chatPanel}
         </div>
       </Resizable>
     </MotionSidebar>
   );
+
+  // 正文列内容（桌面含 PaperHeaderBar，移动端由底栏+整页子页替代顶栏工具）
+  const centerInner = (
+    <>
+      {/* 重解析完成横幅（该篇标签页开着时队列写了完成标记）：不自动刷新，由用户点「重新加载」 */}
+      {reparsedAt !== null && (
+        <div className="flex items-center justify-between gap-3 border-amber-200 border-b bg-amber-50 px-4 py-1.5 text-amber-800 text-xs dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
+          <span>本文已重新解析，当前显示为旧版本</span>
+          <button
+            type="button"
+            className="rounded-full border border-amber-300 px-2.5 py-0.5 hover:bg-amber-100 dark:border-amber-700 dark:hover:bg-amber-900/50"
+            onClick={() => {
+              ackPaperReparsed(paperId);
+              setReloadNonce((v) => v + 1);
+            }}
+          >
+            重新加载
+          </button>
+        </div>
+      )}
+
+      {loadError ? (
+        <div className="flex flex-1 items-center justify-center">
+          <p className="text-neutral-500 text-sm dark:text-neutral-400">论文文件读取失败：{loadError}</p>
+        </div>
+      ) : markdown === null || paperDir === null ? (
+        <div className="flex flex-1 items-center justify-center">
+          <div className="text-neutral-600 dark:text-neutral-400">加载中...</div>
+        </div>
+      ) : viewSleeping ? (
+        /* P2 休眠态：卸载重型正文 DOM（公式/译文数万元素），切回时重挂载；滚动位置由 PaperReader 记忆还原 */
+        <div className="flex flex-1 items-center justify-center">
+          <div className="text-neutral-500 text-xs dark:text-neutral-500">视图已休眠，切回自动恢复</div>
+        </div>
+      ) : (
+        /* 内容钉层（批次 4 冻结目标）：正常态 min-h-0 flex-1 纯透传；冻结态钉宽+锚定由编排器内联控制 */
+        <SidebarMotionPin className="min-h-0 flex-1" ref={paperContentHostRef}>
+          {/* T4：正文图片右键主题菜单（点击预览由 per-img 自带，勿重复启用） */}
+          <ImageInteractions containerRef={paperContentHostRef} onQuote={(img) => handleQuoteImageToChat(img)} />
+          <PaperReader
+            ref={paperReaderRef}
+            paperId={paperId}
+            paperDir={paperDir}
+            markdown={displayMarkdown ?? markdown}
+            onActiveHeadingChange={setCurrentHeading}
+            onPositionChange={handlePositionChange}
+            onTocChange={setToc}
+            fontSize={globalViewSettings.defaultFontSize}
+            fontFamily={buildPaperFontFamily(globalViewSettings.serifFont, globalViewSettings.defaultCJKFont)}
+            searchTerm={searchQuery}
+            activeMatchIndex={activeMatchIndex}
+            onSearchMatchesChange={handleSearchMatchesChange}
+            annotations={annotations}
+            onCreateAnnotation={createAnnotation}
+            onUpdateAnnotation={updateAnnotation}
+            onDeleteAnnotation={deleteAnnotation}
+            onQuoteToChat={handleQuoteToChat}
+            onQuoteImageToChat={handleQuoteImageToChat}
+            focusAnnotationId={focusAnnotationId}
+            onAnnotationFocused={() => setFocusAnnotationId(null)}
+            viewMode={viewMode}
+            translatedMeta={translatedMeta}
+            translation={readerTranslation}
+            sourceBlocks={sourceBlocks}
+            onReferenceClick={handleReferenceClick}
+          />
+        </SidebarMotionPin>
+      )}
+    </>
+  );
+
+  // 移动端返回键：整页子页（AI/笔记/目录）优先消费，与书籍阅读页同语义
+  useEffect(() => {
+    if (!isMobilePlatform) return;
+    const handler = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ handled: boolean }>).detail;
+      if (chatOpen) {
+        setChatOpen(false);
+        detail.handled = true;
+        return;
+      }
+      if (notesOpen) {
+        setNotesOpen(false);
+        detail.handled = true;
+        return;
+      }
+      if (mobilePanel) {
+        setMobilePanel(null);
+        detail.handled = true;
+      }
+    };
+    window.addEventListener("android-back", handler);
+    return () => window.removeEventListener("android-back", handler);
+  }, [chatOpen, notesOpen, mobilePanel]);
+
+  // 移动端：正文全宽 + 底栏（目录/笔记/AI）+ 整页子页；不渲染桌面三栏与拖拽手柄
+  if (isMobilePlatform) {
+    return (
+      <div className="relative flex h-full min-h-0 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-1">
+          <SidebarMotionProvider>
+            <div className="relative flex min-w-0 flex-1 flex-col overflow-hidden">{centerInner}</div>
+          </SidebarMotionProvider>
+        </div>
+        <div className="m-bar-static m-reader-bar m-reader-bar-bottom">
+          <div className="m-reader-actions">
+            <button type="button" className="m-reader-act" onClick={() => setMobilePanel("toc")}>
+              <List size={21} />
+              <span>目录</span>
+            </button>
+            <button type="button" className="m-reader-act" onClick={() => setNotesOpen(true)}>
+              <NotebookPen size={21} />
+              <span>笔记</span>
+            </button>
+            <button
+              type="button"
+              className="m-reader-act m-reader-ai"
+              onClick={() => setChatOpen(true)}
+              aria-label="AI 助手"
+            >
+              <Sparkles size={22} />
+            </button>
+          </div>
+        </div>
+        {mobilePanel === "toc" && (
+          <div className="m-reader-panel">
+            <header className="m-subpage-top">
+              <button
+                type="button"
+                className="m-reader-icon"
+                onClick={() => setMobilePanel(null)}
+                aria-label="返回阅读"
+              >
+                <ChevronLeft size={22} />
+              </button>
+              <div className="m-subpage-title">目录</div>
+              <span className="m-subpage-spacer" />
+            </header>
+            <div className="m-subpage-body">
+              {toc.length === 0 ? (
+                <p className="p-4 text-neutral-500 text-sm">本文没有目录</p>
+              ) : (
+                toc.map((item) => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className="m-toc-row"
+                    style={{ paddingLeft: `${12 + item.level * 14}px` }}
+                    onClick={() => {
+                      paperReaderRef.current?.scrollToHeading(item.id);
+                      setMobilePanel(null);
+                    }}
+                  >
+                    {item.text}
+                  </button>
+                ))
+              )}
+            </div>
+          </div>
+        )}
+        {notesOpen && (
+          <div className="m-reader-panel">
+            <header className="m-subpage-top">
+              <button type="button" className="m-reader-icon" onClick={() => setNotesOpen(false)} aria-label="返回阅读">
+                <ChevronLeft size={22} />
+              </button>
+              <div className="m-subpage-title">笔记</div>
+              <span className="m-subpage-spacer" />
+            </header>
+            <div className="m-subpage-body">{notepadPanel}</div>
+          </div>
+        )}
+        {chatOpen && (
+          <div className="m-reader-panel">
+            <header className="m-subpage-top">
+              <button type="button" className="m-reader-icon" onClick={() => setChatOpen(false)} aria-label="返回阅读">
+                <ChevronLeft size={22} />
+              </button>
+              <div className="m-subpage-title">论文助手</div>
+              <span className="m-subpage-spacer" />
+            </header>
+            <div className="m-subpage-body">{chatPanel}</div>
+          </div>
+        )}
+        {markdown !== null && (
+          <PaperExportDialog
+            open={exportOpen}
+            onOpenChange={setExportOpen}
+            paperId={paperId}
+            title={title}
+            markdown={markdown}
+            translationMap={translationMap}
+            footnoteMap={footnoteTranslationMap}
+            translationFile={translationFile}
+            translatedMeta={translatedMeta}
+            annotations={annotations}
+            currentViewMode={viewMode}
+          />
+        )}
+        <PaperReferenceCard
+          reference={refCardEntry}
+          anchorRect={refCard?.rect ?? null}
+          onOpenChange={(open) => {
+            if (!open) setRefCard(null);
+          }}
+          onEnriched={handleReferenceEnriched}
+        />
+      </div>
+    );
+  }
 
   return (
     // min-w-0：宽 HTML 表格的 min-content 会把本行撑出视口、把右侧栏挤没（2026-08-05 实测）
@@ -835,70 +1055,7 @@ function PaperReaderView({ paperId, title, viewSleeping = false }: PaperReaderVi
             onOpenExport={() => setExportOpen(true)}
           />
 
-          {/* 重解析完成横幅（该篇标签页开着时队列写了完成标记）：不自动刷新，由用户点「重新加载」 */}
-          {reparsedAt !== null && (
-            <div className="flex items-center justify-between gap-3 border-amber-200 border-b bg-amber-50 px-4 py-1.5 text-amber-800 text-xs dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-300">
-              <span>本文已重新解析，当前显示为旧版本</span>
-              <button
-                type="button"
-                className="rounded-full border border-amber-300 px-2.5 py-0.5 hover:bg-amber-100 dark:border-amber-700 dark:hover:bg-amber-900/50"
-                onClick={() => {
-                  ackPaperReparsed(paperId);
-                  setReloadNonce((v) => v + 1);
-                }}
-              >
-                重新加载
-              </button>
-            </div>
-          )}
-
-          {loadError ? (
-            <div className="flex flex-1 items-center justify-center">
-              <p className="text-neutral-500 text-sm dark:text-neutral-400">论文文件读取失败：{loadError}</p>
-            </div>
-          ) : markdown === null || paperDir === null ? (
-            <div className="flex flex-1 items-center justify-center">
-              <div className="text-neutral-600 dark:text-neutral-400">加载中...</div>
-            </div>
-          ) : viewSleeping ? (
-            /* P2 休眠态：卸载重型正文 DOM（公式/译文数万元素），切回时重挂载；滚动位置由 PaperReader 记忆还原 */
-            <div className="flex flex-1 items-center justify-center">
-              <div className="text-neutral-500 text-xs dark:text-neutral-500">视图已休眠，切回自动恢复</div>
-            </div>
-          ) : (
-            /* 内容钉层（批次 4 冻结目标）：正常态 min-h-0 flex-1 纯透传；冻结态钉宽+锚定由编排器内联控制 */
-            <SidebarMotionPin className="min-h-0 flex-1" ref={paperContentHostRef}>
-              {/* T4：正文图片右键主题菜单（点击预览由 per-img 自带，勿重复启用） */}
-              <ImageInteractions containerRef={paperContentHostRef} onQuote={(img) => handleQuoteImageToChat(img)} />
-              <PaperReader
-                ref={paperReaderRef}
-                paperId={paperId}
-                paperDir={paperDir}
-                markdown={displayMarkdown ?? markdown}
-                onActiveHeadingChange={setCurrentHeading}
-                onPositionChange={handlePositionChange}
-                onTocChange={setToc}
-                fontSize={globalViewSettings.defaultFontSize}
-                fontFamily={buildPaperFontFamily(globalViewSettings.serifFont, globalViewSettings.defaultCJKFont)}
-                searchTerm={searchQuery}
-                activeMatchIndex={activeMatchIndex}
-                onSearchMatchesChange={handleSearchMatchesChange}
-                annotations={annotations}
-                onCreateAnnotation={createAnnotation}
-                onUpdateAnnotation={updateAnnotation}
-                onDeleteAnnotation={deleteAnnotation}
-                onQuoteToChat={handleQuoteToChat}
-                onQuoteImageToChat={handleQuoteImageToChat}
-                focusAnnotationId={focusAnnotationId}
-                onAnnotationFocused={() => setFocusAnnotationId(null)}
-                viewMode={viewMode}
-                translatedMeta={translatedMeta}
-                translation={readerTranslation}
-                sourceBlocks={sourceBlocks}
-                onReferenceClick={handleReferenceClick}
-              />
-            </SidebarMotionPin>
-          )}
+          {centerInner}
         </div>
 
         {swapSidebars ? notepadSidebar : chatSidebar}

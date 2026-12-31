@@ -154,12 +154,14 @@ interface UseChatStateOptions {
   setCurrentThread?: (thread: Thread | null) => void;
 }
 
+const EMPTY_REFERENCES: ChatReference[] = [];
+
 export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
   const { chatContext, setActiveBookId } = options;
   const { activeBookId, agentScope } = chatContext;
   // 根据 Agent 角色确定线程 scope
   const threadScope = agentScope === "central" ? "global" : "book";
-  // 草稿入全局 store（M3-d）：移动端 AI 抽屉收起即卸载，组件内 useState 会丢未发送内容
+  // 草稿入全局 store（M3-d）：移动端 AI 抽屉收起即卸载，组件内 useState 会丢未发送内容与已攒引用
   const draftKey = `${agentScope}:${activeBookId ?? "none"}`;
   const input = useChatDraftStore((s) => s.drafts[draftKey] ?? "");
   const setDraft = useChatDraftStore((s) => s.setDraft);
@@ -170,12 +172,17 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
   const [showThreads, setShowThreads] = useState(false);
   const [threadsKey, setThreadsKey] = useState(0);
   const [displayError, setDisplayError] = useState<Error | null>(null);
-  const [references, setReferences] = useState<ChatReference[]>([]);
+  const references = useChatDraftStore((s) => s.referencesByKey[draftKey] ?? EMPTY_REFERENCES);
+  const setStoredReferences = useChatDraftStore((s) => s.setReferences);
+  const setReferences = useCallback<React.Dispatch<React.SetStateAction<ChatReference[]>>>(
+    (value) => setStoredReferences(draftKey, value),
+    [draftKey, setStoredReferences],
+  );
   // J2/K2：图片附件与内联标记体系（⟦引用N⟧/⟦图片N⟧/⟦文件N⟧ 占位插在输入区，提交时按位置展开）
   const [images, setImages] = useState<ImageAttachment[]>([]);
   // 通用文件附件（Phase A）：小文本 inline 注入，大文件/二进制 ref 登记路径
   const [files, setFiles] = useState<FileAttachment[]>([]);
-  const markerSeqRef = useRef(0);
+  const nextMarkerNum = useChatDraftStore((s) => s.nextMarkerNum);
   const inputElRef = useRef<HTMLTextAreaElement | null>(null);
 
   const registerInputEl = useCallback((el: HTMLTextAreaElement | null) => {
@@ -633,7 +640,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
           insertMarkerIntoInput(`⟦引用${existing.markerNum}⟧`);
         }
       } else {
-        const markerNum = ++markerSeqRef.current;
+        const markerNum = nextMarkerNum(draftKey);
         setReferences((prev) => [...prev, { id: createReferenceId(), text: trimmed, markerNum }]);
         insertMarkerIntoInput(`⟦引用${markerNum}⟧`);
       }
@@ -647,7 +654,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
         }
       }, 200);
     },
-    [createReferenceId, agentScope, insertMarkerIntoInput, references],
+    [createReferenceId, agentScope, draftKey, insertMarkerIntoInput, nextMarkerNum, references, setReferences],
   );
 
   const handleRemoveReference = useCallback(
@@ -659,7 +666,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       }
       setReferences((prev) => prev.filter((reference) => reference.id !== id));
     },
-    [references, setInput],
+    [references, setInput, setReferences],
   );
 
   const handleRemoveImage = useCallback(
@@ -680,7 +687,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       // 嗅探修正 mediaType 字段 + dataUrl MIME 前缀（部分提供商按 URL 头判类型）
       const repairedUrl = repairImageDataUrl(dataUrl);
       const realType = sniffImageMediaType(repairedUrl) || mediaType || "image/png";
-      const markerNum = ++markerSeqRef.current;
+      const markerNum = nextMarkerNum(draftKey);
       setImages((prev) => [
         ...prev,
         {
@@ -693,7 +700,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
       ]);
       insertMarkerIntoInput(`⟦图片${markerNum}⟧`);
     },
-    [insertMarkerIntoInput],
+    [draftKey, insertMarkerIntoInput, nextMarkerNum],
   );
 
   // J2：添加图片附件——已知纯文本模型当场拒绝并提示；通过则读为 base64 并插入光标处占位标记
@@ -757,7 +764,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
           toast.error(`「${file.name}」超过 ${MAX_ATTACHMENT_MB}MB 上限，未添加`);
           continue;
         }
-        const markerNum = ++markerSeqRef.current;
+        const markerNum = nextMarkerNum(draftKey);
         const id = `file-${Date.now()}-${markerNum}`;
         const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
         const head = new Uint8Array(await file.slice(0, 8192).arrayBuffer());
@@ -950,7 +957,7 @@ export function useChatState(options: UseChatStateOptions): UseChatStateReturn {
         }
       }
     },
-    [handleAddImageFiles, insertMarkerIntoInput],
+    [draftKey, handleAddImageFiles, insertMarkerIntoInput, nextMarkerNum],
   );
 
   const sendSelection = useCallback((message: Parameters<typeof sendMessage>[0]) => {

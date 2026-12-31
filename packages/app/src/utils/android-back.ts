@@ -1,20 +1,58 @@
+import { resolveMobileRouteBack, sortMobileBackHandlers } from "@/components/mobile/mobile-back-stack";
 import { useAppSettingsStore } from "@/store/app-settings-store";
 import { useLayoutStore } from "@/store/layout-store";
 import { invoke } from "@tauri-apps/api/core";
 import { isMobile } from "./mobile";
 
-/**
- * 安卓硬件返回键/返回手势的统一裁决（MainActivity.onKeyDown 全量转发到这里）。
- * 消费顺序（命中即停）：
- *  1. 阅读页抽屉/弹层（MobileReaderBars 等订阅 "android-back" 事件，detail.handled 置位即消费）
- *  2. 设置对话框 → 关闭
- *  3. 阅读页（书/论文） → 回主页区
- *  4. 二级页（hash ≠ "/"） → 回首页
- *  5. 首页根 → 无事可退，退出应用
- */
+export type MobileBackHandler = () => boolean | Promise<boolean>;
+
+type RegisteredBackHandler = {
+  priority: number;
+  handle: MobileBackHandler;
+};
+
+const backHandlers = new Map<number, RegisteredBackHandler>();
+let nextBackHandlerId = 0;
+
+export function registerMobileBackHandler(priority: number, handle: MobileBackHandler): () => void {
+  const id = ++nextBackHandlerId;
+  backHandlers.set(id, { priority, handle });
+  return () => {
+    backHandlers.delete(id);
+  };
+}
+
+export type MobileNavigationOrigin = "providersOrigin" | "providerDetailOrigin" | "statisticsOrigin" | "trashOrigin";
+
+export function setMobileNavigationOrigin(kind: MobileNavigationOrigin, path: string | null): void {
+  if (typeof window === "undefined") return;
+  const key = `better-sageread:mobile:${kind}`;
+  if (path) window.sessionStorage.setItem(key, path);
+  else window.sessionStorage.removeItem(key);
+}
+
+function getMobileNavigationOrigin(kind: MobileNavigationOrigin): string | null {
+  if (typeof window === "undefined") return null;
+  return window.sessionStorage.getItem(`better-sageread:mobile:${kind}`);
+}
+
+function currentMobilePath(): string {
+  const hash = window.location.hash.replace(/^#/, "");
+  return hash.split("?")[0] || "/";
+}
+
 export function installAndroidBackHandler() {
   if (!isMobile) return;
-  window.__androidBack = () => {
+  window.__androidBack = async () => {
+    const handlers = sortMobileBackHandlers([...backHandlers.values()]);
+    for (const handler of handlers) {
+      try {
+        if (await handler.handle()) return;
+      } catch (error) {
+        console.error("移动端返回处理器失败:", error);
+      }
+    }
+
     const ev = new CustomEvent("android-back", { detail: { handled: false } });
     window.dispatchEvent(ev);
     if (ev.detail.handled) return;
@@ -31,17 +69,31 @@ export function installAndroidBackHandler() {
       return;
     }
 
-    if (window.location.hash && window.location.hash !== "#/") {
-      window.location.hash = "#/";
+    const action = resolveMobileRouteBack(currentMobilePath(), {
+      providersOrigin: getMobileNavigationOrigin("providersOrigin"),
+      providerDetailOrigin: getMobileNavigationOrigin("providerDetailOrigin"),
+      statisticsOrigin: getMobileNavigationOrigin("statisticsOrigin"),
+      trashOrigin: getMobileNavigationOrigin("trashOrigin"),
+    });
+    if (action.kind === "exit") {
+      await invoke("mobile_exit_app").catch(() => {});
       return;
     }
-
-    invoke("mobile_exit_app").catch(() => {});
+    const restoreReader = action.path.match(/^(reader|paper):(.+)$/);
+    if (restoreReader) {
+      window.dispatchEvent(
+        new CustomEvent("mobile-restore-ai", {
+          detail: { scope: restoreReader[1], bookId: restoreReader[2] },
+        }),
+      );
+      return;
+    }
+    window.location.hash = `#${action.path}`;
   };
 }
 
 declare global {
   interface Window {
-    __androidBack?: () => void;
+    __androidBack?: () => void | Promise<void>;
   }
 }

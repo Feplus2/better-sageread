@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { createRoot } from "react-dom/client";
 import { HashRouter } from "react-router";
+import { initMobileShareIn } from "./components/mobile/mobile-share-in.ts";
 import ReaderLayout from "./components/reader-layout.tsx";
 import { flushAllWrites } from "./lib/tauri-storage.ts";
 import { refreshModelMaps } from "./services/model-maps-service.ts";
@@ -15,6 +16,7 @@ import { mountFontsToMainApp } from "./utils/font.ts";
 const queryClient = new QueryClient();
 
 import "./index.css";
+import "./styles/mobile-ui.css";
 
 mountFontsToMainApp();
 
@@ -74,3 +76,7 @@ createRoot(document.getElementById("root")!).render(
     <Toaster position="top-center" />
   </QueryClientProvider>,
 );
+
+void initMobileShareIn().catch((error) => {
+  console.warn("Share-In 初始化失败:", error);
+});

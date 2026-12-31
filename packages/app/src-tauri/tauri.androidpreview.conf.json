@@ -1,0 +1,6 @@
+{
+  "build": {
+    "beforeDevCommand": "echo skip",
+    "devUrl": "http://127.0.0.1:1430/?mobile=1"
+  }
+}

@@ -4,6 +4,7 @@ import { JumpBackButton } from "@/components/reader/jump-back-button";
 import { useAppSettingsStore } from "@/store/app-settings-store";
 import { getPaperHighlightRegistry } from "@/styles/paper-highlight-css";
 import type { BookNote, HighlightColor, HighlightStyle } from "@/types/book";
+import { isMobile } from "@/utils/mobile";
 import { readFile } from "@tauri-apps/plugin-fs";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import katex from "katex";
@@ -132,8 +133,16 @@ export interface PaperReaderProps {
   onTocChange?: (toc: TocItem[]) => void;
   /** 正文字号（px，作用于 prose 容器，内部 em 相对单位跟随） */
   fontSize?: number;
+  /** 行间距倍数（移动端排版设置传入） */
+  lineHeight?: number;
   /** 正文 font-family（作用于 prose 容器，子元素继承） */
   fontFamily?: string;
+  /** 移动端统一跳转返回状态 */
+  onJumpBackChange?: (available: boolean, jumpBack: () => void) => void;
+  /** 移动端划词快速记笔记 */
+  onCreateQuickNote?: (text: string) => void;
+  /** 移动端透传 paperId 用于草稿引用库键值 */
+  paperIdForMobile?: string;
   /** 本文内搜索关键词（大小写不敏感；空串清除高亮） */
   searchTerm?: string;
   /** 当前匹配序号（0 起）：单独高亮并滚动定位 */
@@ -835,6 +844,7 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     onPositionChange,
     onTocChange,
     fontSize,
+    lineHeight,
     fontFamily,
     searchTerm,
     activeMatchIndex,
@@ -852,6 +862,9 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     translation = null,
     sourceBlocks = null,
     onReferenceClick,
+    onJumpBackChange,
+    onCreateQuickNote,
+    paperIdForMobile,
   },
   ref,
 ) {
@@ -1466,6 +1479,10 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     if (jumpStackRef.current.length === 0) setShowJumpBack(false);
   }, [armJumpBaseline]);
 
+  useEffect(() => {
+    onJumpBackChange?.(showJumpBack, handleJumpBack);
+  }, [handleJumpBack, onJumpBackChange, showJumpBack]);
+
   // 切换论文（含休眠重挂）清空栈并隐藏按钮
   // biome-ignore lint/correctness/useExhaustiveDependencies: paperDir 是刻意的触发依赖（切论文清空转跳栈）
   useEffect(() => {
@@ -1958,23 +1975,52 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     };
   }, [body, annotations, viewMode, translation, sourceBlocks]);
 
-  // 侧栏点击标注 → 容器内滚动定位（约 1/3 视口高度处）+ paper-anno-current 闪烁强调（走共用 flashRanges）
+  // 侧栏点击标注 → 容器内滚动定位（约 1/3 视口高度处，带漂移纠偏）+ paper-anno-current & DOM 双闪强调
   useEffect(() => {
     if (!focusAnnotationId) return;
-    // 回执清零，允许侧栏重复点击同一项再次触发
     onAnnotationFocusedRef.current?.();
     const ranges = annotationRangesRef.current.get(focusAnnotationId);
     if (!ranges || ranges.length === 0) return;
     const root = scrollRef.current;
+    const primary = ranges[0];
     if (root) {
-      const top =
-        ranges[0].getBoundingClientRect().top -
-        root.getBoundingClientRect().top +
-        root.scrollTop -
-        root.clientHeight / 3;
-      root.scrollTo({ top, behavior: "smooth" });
+      scrollWithDriftCorrection(
+        root,
+        () =>
+          primary.getBoundingClientRect().top -
+          root.getBoundingClientRect().top +
+          root.scrollTop -
+          root.clientHeight / 3,
+        () => primary.startContainer.isConnected,
+      );
     }
     flashRanges(ranges);
+    const flashTimer = window.setTimeout(() => {
+      if (!root) return;
+      const rootRect = root.getBoundingClientRect();
+      const overlays: HTMLDivElement[] = [];
+      for (const range of ranges) {
+        for (const rect of Array.from(range.getClientRects())) {
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          const el = document.createElement("div");
+          el.className = "paper-sentence-hover-rect is-double-flash";
+          el.style.position = "absolute";
+          el.style.pointerEvents = "none";
+          el.style.zIndex = "30";
+          el.style.left = `${rect.left - rootRect.left + root.scrollLeft}px`;
+          el.style.top = `${rect.top - rootRect.top + root.scrollTop}px`;
+          el.style.width = `${rect.width}px`;
+          el.style.height = `${rect.height}px`;
+          el.style.borderRadius = "4px";
+          root.appendChild(el);
+          overlays.push(el);
+        }
+      }
+      window.setTimeout(() => {
+        for (const el of overlays) el.remove();
+      }, 1050);
+    }, 260);
+    return () => window.clearTimeout(flashTimer);
   }, [focusAnnotationId, flashRanges]);
 
   // 弹窗位置：选区/高亮上方居中，上方空间不足则放下方，并夹取在视口内（简化版书籍 popup 避让）
@@ -2254,36 +2300,39 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
 
   const closePopup = useCallback(() => setPopupState(null), [setPopupState]);
 
-  // 新建模式点高亮：以默认笔触/颜色创建，随后弹窗切到"已有标注"模式（展开笔触/颜色行，与书籍一致）
-  const handlePopupHighlight = useCallback(async () => {
-    const current = popupRef.current;
-    if (!current) return;
-    // 译文划词标亮（T2）：载荷是句对齐映射出的英文锚点（highlight 已由弹窗按钮禁用态保证非空）
-    const draft =
-      current.kind === "create"
-        ? { cfi: current.cfi, text: current.text, context: current.context }
-        : current.kind === "translation" && current.highlight
-          ? current.highlight
-          : null;
-    if (!draft) return;
-    const { style, color } = readDefaultStyleColor();
-    const created = await onCreateAnnotation?.({
-      cfi: draft.cfi,
-      text: draft.text,
-      style,
-      color,
-      note: "",
-      context: draft.context,
-    });
-    window.getSelection()?.removeAllRanges();
-    // 异步期间弹窗可能已被用户关闭（点外部/Escape/滚动），只在仍是同一弹窗时落地结果
-    if (popupRef.current !== current) return;
-    if (created) {
-      setPopupState({ kind: "existing", annotation: created, position: current.position });
-    } else {
-      setPopupState(null);
-    }
-  }, [onCreateAnnotation, setPopupState]);
+  // 新建模式点高亮：支持移动端传入指定颜色直接标亮并展开批注抽屉
+  const handlePopupHighlight = useCallback(
+    async (overrideColor?: HighlightColor) => {
+      const current = popupRef.current;
+      if (!current) return;
+      const draft =
+        current.kind === "create"
+          ? { cfi: current.cfi, text: current.text, context: current.context }
+          : current.kind === "translation" && current.highlight
+            ? current.highlight
+            : null;
+      if (!draft) return;
+      const defaults = readDefaultStyleColor();
+      const style = overrideColor ? "highlight" : defaults.style;
+      const color = overrideColor ?? defaults.color;
+      const created = await onCreateAnnotation?.({
+        cfi: draft.cfi,
+        text: draft.text,
+        style,
+        color,
+        note: "",
+        context: draft.context,
+      });
+      window.getSelection()?.removeAllRanges();
+      if (popupRef.current !== current) return;
+      if (created) {
+        setPopupState({ kind: "existing", annotation: created, position: current.position });
+      } else {
+        setPopupState(null);
+      }
+    },
+    [onCreateAnnotation, setPopupState],
+  );
 
   // 已有模式改笔触/颜色（立即落库 + 弹窗内回显）
   const handlePopupStyleColorChange = useCallback(
@@ -2363,6 +2412,17 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
         ref={scrollRef}
         className="relative h-full min-h-0 overflow-y-auto"
         onMouseUp={handleMouseUp}
+        onTouchEnd={
+          isMobile
+            ? () => {
+                window.setTimeout(() => {
+                  const sel = window.getSelection();
+                  if (!sel || sel.isCollapsed || !sel.rangeCount) return;
+                  handleMouseUp({ button: 0, clientX: 0, clientY: 0 } as React.MouseEvent);
+                }, 140);
+              }
+            : undefined
+        }
         onMouseMove={handleMouseMove}
         onMouseLeave={clearHover}
         onContextMenu={handleContextMenu}
@@ -2377,13 +2437,14 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
           className="paper-content prose prose-neutral dark:prose-invert mx-auto max-w-3xl prose-headings:scroll-mt-4 prose-img:rounded-lg px-8 py-6"
           style={{
             fontSize: fontSize != null ? `${fontSize}px` : undefined,
+            lineHeight: lineHeight ?? undefined,
             fontFamily: fontFamily || undefined,
           }}
         >
           {hasMetadata && <MetadataBlock metadata={metadata} viewMode={viewMode} translatedMeta={translatedMeta} />}
           {markdownContent}
         </div>
-        {showJumpBack && (
+        {showJumpBack && !isMobile && (
           <div className="pointer-events-none sticky bottom-0 z-20 h-0">
             <JumpBackButton onClick={handleJumpBack} />
           </div>
@@ -2409,7 +2470,14 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
           highlightDisabledReason="该段尚无句对齐"
           onCopy={handlePopupCopy}
           onQuoteToChat={handlePopupQuoteToChat}
-          onHighlight={handlePopupHighlight}
+          onHighlight={() => void handlePopupHighlight()}
+          onSelectColorHighlight={(color) => void handlePopupHighlight(color)}
+          onQuickNote={() => {
+            const text = popup.kind === "existing" ? (popup.annotation.text ?? "") : popup.text;
+            if (text) onCreateQuickNote?.(text);
+          }}
+          selectedText={popup.kind === "existing" ? (popup.annotation.text ?? "") : popup.text}
+          mobileBookId={paperIdForMobile}
           onChangeStyleColor={handlePopupStyleColorChange}
           onSaveNote={handlePopupSaveNote}
           onDelete={popup.kind === "existing" ? handlePopupDelete : undefined}

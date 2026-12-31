@@ -3,6 +3,7 @@ import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { useProviderStore } from "@/store/provider-store";
+import { isMobilePlatform } from "@/utils/mobile";
 import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 import AgentSettings from "./agent-settings";
@@ -206,7 +207,13 @@ export default function SettingsDialog({ open, onOpenChange }: SettingsDialogPro
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="flex max-h-[80vh] min-h-[80vh] min-w-[800px] max-w-[800px] flex-col gap-0 overflow-y-auto p-0">
+      <DialogContent
+        className={
+          isMobilePlatform
+            ? "m-settings-dialog flex flex-col gap-0 overflow-y-auto p-0"
+            : "flex max-h-[80vh] min-h-[80vh] min-w-[800px] max-w-[800px] flex-col gap-0 overflow-y-auto p-0"
+        }
+      >
         <DialogHeader className="flex-shrink-0 border-neutral-200 border-b px-3 py-4 dark:border-neutral-800 dark:bg-neutral-900">
           <DialogTitle className="dark:text-neutral-100">设置</DialogTitle>
         </DialogHeader>

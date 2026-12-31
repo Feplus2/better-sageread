@@ -25,6 +25,7 @@ import { exportMessagesToMarkdown } from "@/lib/export-thread-markdown";
 import { useRetrievalScopeFor } from "@/store/retrieval-scope-store";
 import { useThemeStore } from "@/store/theme-store";
 import type { Thread } from "@/types/thread";
+import { isMobilePlatform } from "@/utils/mobile";
 import { FileText, History, ListChecks, MessageCirclePlus } from "lucide-react";
 import { useCallback, useMemo, useRef, useState } from "react";
 
@@ -175,7 +176,7 @@ export function PaperChatPanel({ paperId, paperTitle }: PaperChatPanelProps) {
                 className="z-40 w-[10rem] min-w-0 flex-shrink"
               />
               <RetrievalScopeSelect role="paper" docId={paperId} />
-              <WorkspaceOpenButton hostId={hostId} scope="paper" />
+              {!isMobilePlatform && <WorkspaceOpenButton hostId={hostId} scope="paper" />}
             </div>
             <div className="flex flex-shrink-0 items-center gap-0">
               {messages.length > 0 && !showThreads && (

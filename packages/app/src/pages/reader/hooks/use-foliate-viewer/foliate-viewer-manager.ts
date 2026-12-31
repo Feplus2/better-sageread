@@ -5,10 +5,11 @@ import type { BookConfig } from "@/types/book";
 import type { ViewSettings } from "@/types/book";
 import { type FoliateView, wrappedFoliateView } from "@/types/view";
 import { getBookDirFromLanguage, getBookDirFromWritingMode } from "@/utils/book";
+import { convertFileSrc } from "@tauri-apps/api/core";
 import { mountAdditionalFonts } from "@/utils/font";
 import { manageSyntaxHighlighting } from "@/utils/highlightjs";
 import { isCJKLang } from "@/utils/lang";
-import { isMobile } from "@/utils/mobile";
+import { isMobile, isMobilePlatform } from "@/utils/mobile";
 import { getDirFromUILanguage } from "@/utils/rtl";
 import { applyFixedlayoutStyles, applyImageStyle, applyTranslationStyle, transformStylesheet } from "@/utils/style";
 import {
@@ -22,6 +23,7 @@ import {
   handleMouseup,
   handleWheel,
 } from "../../utils/iframeEventHandlers";
+import { normalizeReaderFontStyleUrls } from "../../utils/font-url";
 import { EventManager } from "./event-manager";
 import { type LayoutDimensions, StyleManager } from "./style-manager";
 
@@ -207,9 +209,13 @@ export class FoliateViewerManager {
       ? bookDoc.metadata.language[0]
       : bookDoc.metadata.language;
 
-    mountAdditionalFonts(doc, isCJKLang(language)).catch((error) => {
-      console.error("[FoliateViewer] Failed to mount fonts:", error);
-    });
+    mountAdditionalFonts(doc, isCJKLang(language))
+      .then(() => {
+        if (isMobilePlatform) normalizeReaderFontStyleUrls(doc, convertFileSrc);
+      })
+      .catch((error) => {
+        console.error("[FoliateViewer] Failed to mount fonts:", error);
+      });
 
     if (bookDoc.rendition?.layout === "pre-paginated") {
       applyFixedlayoutStyles(doc, updatedSettings);
