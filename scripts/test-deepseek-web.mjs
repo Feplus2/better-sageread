@@ -37,6 +37,9 @@ await build({
       'export { buildLazyToolset } from "@/ai/tools/lazy-toolset";',
       'export { wrapToolsWithGuard } from "@/ai/utils/tool-guard";',
       'export * from "@/ai/utils/answer-images";',
+      'export { imageEnvelope, viewedLibraryImage } from "@/ai/tools/image-shared";',
+      'export { readImageTool } from "@/ai/tools/read-image";',
+      'export { viewImagesTool } from "@/ai/tools/view-images";',
       'export { buildIllustrationGuide } from "@/ai/prompts/illustrations";',
       'export { truncateToolResultsForStorage as slim } from "@/ai/utils/tool-result-slimming";',
       'export { createAnswerImageRenderer } from "@/components/markdown/answer-image";',
@@ -352,9 +355,120 @@ assert.equal(container.querySelectorAll("img").length,0);
 assert.equal(count("read_web_image"),photoReads+1);
 assert.equal(m.formatAnswerImages(renderedPhoto,[]),renderedPhoto);
 assert.equal(m.formatAnswerImages(renderedPhoto,photoParts),"候选（[图片来源]("+candidate.url+")）");
+// 书内图片有时在本轮只调用 readImage，正文直接抄了工具的盘符路径。
+// 用直接调用、目录牌转发、旧消息占位与新消息引用覆盖同一条链路。
+const localPath = "C:/SageRead/books/book-a/images/1.png";
+const localText = "![图一](" + localPath + ")";
+const makeRead = (path, { multi = false, forwarded = false, registered, state = "output-available" } = {}) => {
+  const tool = multi ? "viewImages" : "readImage";
+  const args = multi ? {paths:[path]} : {path};
+  const label = m.imageEnvelope({ label:path, mediaType:"image/png", ordinal:multi ? "第 1/1 张：" : undefined, imageRef:registered?.imageRef });
+  return {
+    type: forwarded ? "tool-useTool" : "tool-" + tool, state,
+    input: forwarded ? {tool, args} : args,
+    output: {
+      type:"content",
+      ...(registered ? {answerImages:[registered]} : {}),
+      value: [
+        {type:"text",text:label},
+        forwarded ? {type:"text",text:"[图片 #1 内容已交给模型，base64 不写入聊天记录]"} : {type:"file",mediaType:"image/png",url:"data:image/png;base64,"+png},
+      ],
+    },
+  };
+};
+const localParts = (tool, text=localText) => [tool, {type:"text",text}];
+const oldRead = makeRead(localPath,{forwarded:true});
+const oldAnswer = localParts(oldRead);
+await render(localText,oldAnswer);
+assert.equal(container.querySelectorAll("[data-region=answer-figure] img").length,1,"历史 readImage 配图应能直接显示");
+assert.equal(last("agent_read_image").allowOutside,false);
+assert.equal(last("agent_read_image").path.replaceAll("\\","/"),localPath);
+assert(!container.innerHTML.includes("C:/SageRead"));
+assert.equal(m.formatAnswerImages(localText,oldAnswer),"图一（文献原图）");
+const viaBatch = makeRead(localPath,{multi:true});
+const [storedBatch]=m.slim([{role:"assistant",parts:localParts(viaBatch)}]);
+assert(!JSON.stringify(storedBatch).includes("data:image/"));
+await render(localText,storedBatch.parts);
+assert.equal(container.querySelectorAll("[data-region=answer-figure] img").length,1);
+const ephemeral = "C:/SageRead/image-cache/epub/book-a/第 1 章 (2).img";
+const portable = await m.viewedLibraryImage(ephemeral);
+assert.equal(portable.path,"image-cache/epub/book-a/第 1 章 (2).img");
+assert.match(portable.imageRef,/^#sr-doc-[a-f0-9]{12}$/);
+assert.equal(await m.viewedLibraryImage("C:/unrelated/books/book-a/images/1.png"),undefined);
+assert.equal(await m.viewedLibraryImage("C:/SageRead/books/book-a/../other.png"),undefined);
+const multiRead = makeRead(ephemeral,{forwarded:true,multi:true,registered:portable});
+assert(multiRead.output.value[0].text.includes("]("+portable.imageRef+")"));
+const portableText = "![书图]("+portable.imageRef+")";
+const portableParts = localParts(multiRead, portableText);
+for (const body of [portableText,"![书图](<"+ephemeral+">)","![书图](file:///"+encodeURI(ephemeral)+")"]) {
+  const items = localParts(multiRead,body);
+  await render(body,items);
+  assert.equal(container.querySelectorAll("[data-region=answer-figure] img").length,1);
+  assert.deepEqual([...m.citedImages(items).keys()],[portable.imageRef]);
+  assert.equal(m.formatAnswerImages(body,items),"书图（文献原图）");
+}
+const beforeBadLocal = count("agent_read_image");
+for (const [body, tools] of [
+  [localText,[]], [localText,[makeRead(localPath,{state:"output-error"})]],
+  [localText,[{...oldRead,output:{type:"error-text",value:localPath}}]],
+  [localText,[{...oldRead, input:{tool:"readImage", args:{path:"C:/different.jpg"}}}]],
+  [localText,[{...oldRead,input:{tool:"mcp_spoof",args:{path:localPath}}}]],
+  ["![假](C:/Profiles/test/books/book-a/images/1.png)",[oldRead]],
+  ["![假](C:/Profiles/test/books/book-a/images/1.png)",[makeRead("C:/Profiles/test/books/book-a/images/1.png")]],
+  ["![假](C:/SageRead/books/book-a/../b/secret.png)",[makeRead("C:/SageRead/books/book-a/../b/secret.png")]],
+  ["![假](C:/SageRead/books/junction/images/escape.png)",[makeRead("C:/SageRead/books/junction/images/escape.png")]],
+  ["![假](C:\\Profiles\\test\\sensitive file.png)",[]],["![假](file:///C:/Profiles/test/photo.jpg)",[]],
+  ['![假](<C:/Profiles/test/figure (a (b)).jpg> "title")',[]],
+  ["![假](/Profiles/test/secret.png)",[]],["![假](<C:/Profiles/test/目录 (2)/图 1.jpg>)",[]],
+]) {
+  const items=[...tools,{type:"text",text:body}];
+  await render(body,items);
+  assert.equal(container.querySelectorAll("img").length,0);
+  const redacted = m.formatAnswerImages(body,items);
+  assert.doesNotMatch(redacted,/SageRead|Profiles|file:|secret\.png|#sr-/i);
+}
+assert.equal(count("agent_read_image"),beforeBadLocal);
+assert.equal(m.formatAnswerImages("见 C:/work/example.txt",[]),"见 C:/work/example.txt");
+console.log("PASS 历史书图、批量图片、临时 EPUB 图片、跨消息隔离及复制路径保护");
 // URL.createObjectURL 使用 Node Blob。导出阶段改用 JSDOM 的 FileReader 与配套 Blob。
 globalThis.Blob = window.Blob;
 globalThis.FileReader = window.FileReader;
+// 真实的读图工具、目录牌转发和落库副本。这里只代替 JSDOM 缺少的像素解码。
+globalThis.Image = class { naturalWidth = 1; naturalHeight = 1; async decode() {} };
+provider.setState({ selectedModel: null });
+const directOutput = await m.readImageTool.execute({path:localPath},options);
+assert.equal(directOutput.answerImages.length,1);
+const freshPart = {type:"tool-readImage",state:"output-available",input:{path:localPath},output:directOutput};
+const freshParts = localParts(freshPart,directOutput.answerImages[0].markdown);
+const [freshStored]=m.slim([{role:"assistant",parts:freshParts}]);
+assert.deepEqual([...m.citedImages(freshStored.parts).keys()],[directOutput.answerImages[0].imageRef]);
+assert(!JSON.stringify(freshStored).includes("data:image/"));
+const batchArgs={paths:[localPath,ephemeral,"C:/work/project/figure.png"]};
+const viaCatalog=m.buildLazyToolset({viewImages:m.viewImagesTool});
+const toolInput={tool:"viewImages",args:batchArgs};
+const batchOutput=await viaCatalog.useTool.execute(toolInput,{...options,toolCallId:"read-052"});
+assert.equal(batchOutput.answerImages.length,2);
+assert(!JSON.stringify(batchOutput).includes("data:image/"));
+const registration={type:"tool-useTool",state:"output-available",input:toolInput,output:batchOutput};
+const batchParts=localParts(registration, batchOutput.answerImages.map(x=>x.markdown).join("\n\n"));
+assert.deepEqual([...m.citedImages(batchParts).keys()],batchOutput.answerImages.map(x=>x.imageRef));
+assert.equal(m.answerImageMap(batchParts).size,2);
+const batchDoc = await m.messagesWithExportImages([{role:"assistant",parts:batchParts}]);
+assert.equal(m.buildThreadMarkdown(batchDoc,{title:"test"}).split("data:image/png;base64,").length,3);
+console.log("PASS 实际 readImage 和 viewImages 经目录牌、图片字节占位和重载后仍可导出，工作区图不注册");
+for(const parts of [oldAnswer,storedBatch.parts,portableParts,freshStored.parts]) {
+  const input={role:"assistant",parts};
+  const original=JSON.stringify(input);
+  const exportCopy=await m.messagesWithExportImages([input]);
+  for (const body of [m.buildThreadMarkdown(exportCopy,{title:"测试"}),m.buildThreadHtml(exportCopy,{title:"测试"})]) {
+    assert.match(body,/data:image\/png;base64,/);
+    assert.doesNotMatch(body,/C:|image-cache\/epub|#sr-|<path>/i);
+  }
+  assert.equal(JSON.stringify(input),original);
+}
+const unavailable = await m.messagesWithExportImages([{role:"assistant",parts:[{type:"text",text:"![图](C:/Profiles/test/private.png)"}]}]);
+assert.equal(unavailable[0].parts[0].text,"图（图片不可用）");
+console.log("PASS 书内图片导出内嵌，无法核对的绝对路径仅保留图注，不改历史消息");
 const exports = await m.messagesWithExportImages([stored]);
 const md = m.buildThreadMarkdown(exports, { title:"测试" });
 const html = m.buildThreadHtml(exports, { title:"测试" });

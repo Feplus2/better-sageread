@@ -6,7 +6,7 @@ import { z } from "zod";
 import { modelSupportsVision } from "../providers/vision-map";
 import { WEB_IMAGE_REF } from "../utils/answer-images";
 import { MAX_IMAGE_BYTES, MAX_IMAGE_EDGE, loadLocalImageAsDataUrl } from "../utils/local-image";
-import { imageEnvelope, isAbsoluteImagePath, readLocalImageBytes } from "./image-shared";
+import { imageEnvelope, isAbsoluteImagePath, readLocalImageBytes, viewedLibraryImage } from "./image-shared";
 import type { ImageReadGrant, ImageRoots } from "./image-shared";
 
 /**
@@ -88,13 +88,16 @@ export const readImageTool = tool({
         ? await readWebImage(target)
         : await readLocalImageBytes(target, { roots: imageRoots, grant: imageGrant });
       const loaded = await loadLocalImageAsDataUrl(bytes, { maxEdge });
+      const image = await viewedLibraryImage(target);
       return {
         type: "content" as const,
+        ...(image ? { answerImages: [image] } : {}),
         value: [
           {
             type: "text" as const,
             text: imageEnvelope({
               label: target,
+              imageRef: image?.imageRef,
               mediaType: loaded.mediaType,
               width: loaded.width,
               height: loaded.height,

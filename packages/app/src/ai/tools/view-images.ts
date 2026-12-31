@@ -4,10 +4,16 @@ import { useProviderStore } from "@/store/provider-store";
 import { tool } from "ai";
 import { z } from "zod";
 import { modelSupportsVision } from "../providers/vision-map";
-import { WEB_IMAGE_REF } from "../utils/answer-images";
+import { type LibraryImage, WEB_IMAGE_REF } from "../utils/answer-images";
 import { DEFAULT_TARGET_DATA_URL_CHARS, loadLocalImageAsDataUrl } from "../utils/local-image";
 import { getToolImageBudgetChars } from "../utils/tool-image-budget";
-import { collectImageTargets, imageEnvelope, isAbsoluteImagePath, readLocalImageBytes } from "./image-shared";
+import {
+  collectImageTargets,
+  imageEnvelope,
+  isAbsoluteImagePath,
+  readLocalImageBytes,
+  viewedLibraryImage,
+} from "./image-shared";
 import type { ImageReadGrant, ImageRoots } from "./image-shared";
 
 /**
@@ -85,6 +91,7 @@ export const viewImagesTool = tool({
     );
 
     const value: Array<Record<string, unknown>> = [];
+    const answerImages: LibraryImage[] = [];
     const failures: string[] = [];
     for (let index = 0; index < targets.length; index += 1) {
       const target = targets[index];
@@ -121,10 +128,13 @@ export const viewImagesTool = tool({
           maxEdge,
           targetDataUrlChars: perImageChars,
         });
+        const image = await viewedLibraryImage(target.value);
+        if (image) answerImages.push(image);
         value.push({
           type: "text",
           text: imageEnvelope({
             label: target.value,
+            imageRef: image?.imageRef,
             mediaType: loaded.mediaType,
             width: loaded.width,
             height: loaded.height,
@@ -150,7 +160,7 @@ export const viewImagesTool = tool({
       });
     }
     // 图片顺序 = 请求顺序：信封与 file part 交替，图片桥按同一顺序配对路径
-    return { type: "content" as const, value };
+    return { type: "content" as const, value, ...(answerImages.length ? { answerImages } : {}) };
   },
 });
 

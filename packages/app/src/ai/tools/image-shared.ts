@@ -1,6 +1,7 @@
 import { useAgentSettingsStore } from "@/store/agent-settings-store";
 import { invoke } from "@tauri-apps/api/core";
-import { WEB_IMAGE_REF } from "../utils/answer-images";
+import { appDataDir } from "@tauri-apps/api/path";
+import { WEB_IMAGE_REF, libraryImageRefs, relativeLibraryImage } from "../utils/answer-images";
 
 /**
  * 图片类工具（readImage / viewImages）共用的 canonical 读取与信封格式：
@@ -77,7 +78,23 @@ export function isAbsoluteImagePath(value: string): boolean {
   return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith("/");
 }
 
+/** 只有实际读到的书库图才生成可复用的引用。工作区、附件和网络图均走原来的流程。 */
+export async function viewedLibraryImage(absolute: string) {
+  if (!/[\\/](?:books|image-cache[\\/]epub)[\\/]/.test(absolute)) return;
+  try {
+    const root = await appDataDir();
+    const path = relativeLibraryImage(root, absolute);
+    if (!path) return;
+    const docId = path.split("/")[path.startsWith("books/") ? 1 : 2];
+    return libraryImageRefs(root, docId, [absolute])[0];
+  } catch {
+    // 即使生成引用失败，也应保留工具已读取的图片。
+    return;
+  }
+}
+
 export function imageEnvelope(params: {
+  imageRef?: string;
   label: string;
   mediaType: string;
   width?: number;
@@ -93,8 +110,9 @@ export function imageEnvelope(params: {
   const payload = params.payloadBytes ? `, payload ${Math.round(params.payloadBytes / 1024)} KB` : "";
   const dims = params.width != null && params.height != null ? ` ${params.width}x${params.height} px` : "";
   const source = sizeMb != null ? `, ${sizeMb} MB source` : "";
-  const reference = WEB_IMAGE_REF.test(params.label)
-    ? `如选用这张图，正文写 ![图中可见的关键特征](${params.label})，来源页由界面显示。`
+  const ref = WEB_IMAGE_REF.test(params.label) ? params.label : params.imageRef;
+  const reference = ref
+    ? `如选用这张图，正文写 ![图中可见的关键特征](${ref})，不要在回答里写本机路径。`
     : "引用时说明图号/所在小节，不要编造图中不存在的细节。";
   return `${params.ordinal ?? ""}<path>${params.label}</path><type>image</type><content>${params.mediaType}${dims}${source}${payload}${downsample}</content>\n请基于图片内容回答。${reference}`;
 }

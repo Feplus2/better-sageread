@@ -1,5 +1,11 @@
 import { readLocalImageBytes } from "@/ai/tools/image-shared";
-import { WEB_IMAGE_REF, citedImages, formatAnswerImages, validLibraryImage } from "@/ai/utils/answer-images";
+import {
+  WEB_IMAGE_REF,
+  citedImages,
+  formatAnswerImages,
+  relativeLibraryImage,
+  validLibraryImage,
+} from "@/ai/utils/answer-images";
 import { sniffImageMediaTypeFromBytes } from "@/ai/utils/local-image";
 import { invoke } from "@tauri-apps/api/core";
 import { appDataDir } from "@tauri-apps/api/path";
@@ -63,6 +69,10 @@ async function readLibraryImage(relative: string) {
 }
 
 export async function loadAnswerImage(ref: string, path?: string) {
+  if (ref.startsWith("#sr-read-")) {
+    path = path && relativeLibraryImage(await appDataDir(), path);
+    if (!path) throw new Error("历史图片不在本机文献库内");
+  }
   const bytes = path ? await readLibraryImage(path) : await readWebImage(ref);
   const type =
     sniffImageMediaTypeFromBytes(new Uint8Array(bytes)) ??

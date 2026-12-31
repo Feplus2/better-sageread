@@ -1,6 +1,7 @@
 import {
   type AnswerImage,
   answerImageMap,
+  normalizeLocalAnswerImages,
   resolveAnswerImage,
   safeWebLink,
   validLibraryImage,
@@ -14,7 +15,7 @@ import { createPortal } from "react-dom";
 
 export function createAnswerImageRenderer(parts: readonly unknown[]) {
   const images = answerImageMap(parts);
-  return (src: string, alt?: string) => {
+  const render = (src: string, alt?: string) => {
     const image = resolveAnswerImage(images, src);
     if (image) return <AnswerFigure key={src} image={image} alt={alt} />;
     // 兼容早期 RAG 的书库相对路径。与新引用一样，读字节前还要做真实路径检查。
@@ -42,6 +43,7 @@ export function createAnswerImageRenderer(parts: readonly unknown[]) {
     }
     return <span className="text-muted-foreground text-xs">{alt || "插图"}（图片引用不可用）</span>;
   };
+  return Object.assign(render, { normalizeLocal: (text: string) => normalizeLocalAnswerImages(text, images) });
 }
 
 /** 可嵌在 Markdown 段落内。预览挂到 body，避免被侧栏滚动区裁切。 */

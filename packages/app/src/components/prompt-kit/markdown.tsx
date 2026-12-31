@@ -25,7 +25,10 @@ export type MarkdownProps = {
 };
 
 /** 桌面聊天传入本条消息的图片解析器。普通 Markdown 和移动端不依赖联网或文件工具。 */
-export const AnswerImagesContext = createContext<((src: string, alt?: string) => React.ReactNode) | null>(null);
+type AnswerImageRenderer = ((src: string, alt?: string) => React.ReactNode) & {
+  normalizeLocal?: (text: string) => string;
+};
+export const AnswerImagesContext = createContext<AnswerImageRenderer | null>(null);
 
 function parseMarkdownIntoBlocks(markdown: string, isAnswer: boolean): string[] {
   const tokens = marked.lexer(normalizeMathDelimiters(markdown));
@@ -183,8 +186,10 @@ MemoizedMarkdownBlock.displayName = "MemoizedMarkdownBlock";
 function MarkdownComponent({ children, id, className, components }: MarkdownProps) {
   const generatedId = useId();
   const blockId = id ?? generatedId;
-  const isAnswer = Boolean(useContext(AnswerImagesContext));
-  const blocks = useMemo(() => parseMarkdownIntoBlocks(children, isAnswer), [children, isAnswer]);
+  const renderer = useContext(AnswerImagesContext);
+  const isAnswer = Boolean(renderer);
+  const content = renderer?.normalizeLocal?.(children) ?? children;
+  const blocks = useMemo(() => parseMarkdownIntoBlocks(content, isAnswer), [content, isAnswer]);
 
   const finalComponents = useMemo(() => {
     const imgComponent = function ImgComponent({
