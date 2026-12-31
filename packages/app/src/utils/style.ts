@@ -257,6 +257,11 @@ const getLayoutStyles = (
   h5, h6 {
     font-size: 1em;
   }
+  /* Books Converter 2.0.1 将 TeX 源码直接放在 math 下。保留它给复制和翻译使用，
+     避免 Chromium 把源码紧跟在排版后的公式旁再显示一遍。 */
+  math > annotation[encoding="application/x-tex" i] {
+    display: none !important;
+  }
   /* MathML 块级公式居中：必须显式恢复 UA 的 display: block math——
    * 旧版转换产物的 EPUB CSS 曾写 display:block（覆盖了 UA 的 block math
    * 布局，公式贴左），此处统一兜底（见 Books_Converter FIXLOG 病例 016 补记） */

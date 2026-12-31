@@ -101,6 +101,7 @@ const bookCss = `
 `;
 const transformed = transformStylesheet(800, 600, bookCss);
 const appStyles = getStyles(viewSettings, darkTheme);
+assert.match(appStyles, /math > annotation\[encoding="application\/x-tex" i\]\s*{\s*display: none !important;/);
 const colorDeclarationOf = (selector) => {
   const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const rule = transformed.match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`))?.[1];
