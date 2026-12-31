@@ -6,13 +6,13 @@ import { ExternalLink, TriangleAlert } from "lucide-react";
 import SecretInput from "./secret-input";
 
 const ENGINE_OPTIONS: { value: BookConvertEngine; label: string; hint: string }[] = [
-  { value: "mineru", label: "MinerU", hint: "表格密集书籍更稳（跨页表合并），免费 1000 页/日" },
-  { value: "paddleocr", label: "PaddleOCR", hint: "速度更快、图注绑定准，免费 3000 页/日" },
+  { value: "mineru", label: "MinerU", hint: "适合含跨页表格的书籍" },
+  { value: "paddleocr", label: "PaddleOCR", hint: "使用百度 AI Studio 解析书籍" },
 ];
 
 const PAPER_ENGINE_OPTIONS: { value: PaperConvertEngine; label: string; hint: string }[] = [
-  { value: "mineru", label: "MinerU VLM", hint: "推荐：公式/图注/大图完整性最优，免费 1000 页/日" },
-  { value: "paddleocr", label: "PaddleOCR", hint: "速度更快、免费 3000 页/日；复杂公式场景以 MinerU VLM 为准" },
+  { value: "mineru", label: "MinerU VLM", hint: "论文默认选项，使用 MinerU 云端 vlm 接口" },
+  { value: "paddleocr", label: "PaddleOCR", hint: "使用百度 AI Studio 异步解析，具体模型由转换器配置" },
 ];
 
 const ENGINE_LABELS: Record<string, string> = {
@@ -52,7 +52,8 @@ export default function ConverterSettings() {
       <div className="space-y-2">
         <h2 className="font-semibold text-lg dark:text-neutral-100">PDF 转换</h2>
         <p className="text-neutral-600 text-sm dark:text-neutral-400">
-          书籍转换（PDF→EPUB）与论文解析（PDF/XML→Markdown 论文）由各自引擎驱动，Token 配置两侧共享。
+          书籍转换（PDF→EPUB）与论文解析（PDF/XML→Markdown 论文）由各自引擎驱动，Token
+          配置两侧共享。可用额度和排队规则以服务商账户为准。
         </p>
       </div>
 
@@ -143,7 +144,8 @@ export default function ConverterSettings() {
         <div className="space-y-1">
           <h3 className="font-medium text-base dark:text-neutral-100">论文解析</h3>
           <p className="text-neutral-600 text-sm dark:text-neutral-400">
-            文献库「导入 PDF / XML」把单篇论文全文（PDF，或 JATS/Elsevier XML）解析为 Markdown 论文（Papers_Converter 驱动）。
+            文献库「导入 PDF / XML」把单篇论文全文（PDF，或 JATS/Elsevier XML）解析为 Markdown 论文（Papers_Converter
+            驱动）。
           </p>
         </div>
         <div className="space-y-2">

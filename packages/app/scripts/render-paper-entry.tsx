@@ -13,6 +13,7 @@ import rehypeRaw from "rehype-raw";
 import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { rehypePaperTables } from "../src/pages/paper-reader/paper-block-map";
 
 export function renderPaperBody(body: string): string {
   return renderToStaticMarkup(
@@ -20,7 +21,7 @@ export function renderPaperBody(body: string): string {
       ReactMarkdown,
       {
         remarkPlugins: [remarkGfm, remarkMath],
-        rehypePlugins: [rehypeRaw, rehypeKatex, rehypeSlug],
+        rehypePlugins: [rehypePaperTables, rehypeRaw, rehypeKatex, rehypeSlug],
       },
       body,
     ),

@@ -35,6 +35,7 @@ import {
   parseAnchor,
   rangeToAnchor,
   serializeAnchor,
+  verifyPaperQuote,
 } from "./paper-anchors";
 import {
   PAPER_ANNO_POPUP_HEIGHT,
@@ -42,6 +43,7 @@ import {
   PAPER_ANNO_POPUP_WIDTH_COMPACT,
   PaperAnnotationPopup,
 } from "./paper-annotation-popup";
+import { bindPaperBlocks, isRawPaperCell, rehypePaperTables } from "./paper-block-map";
 import type { PaperBlock, PaperViewMode } from "./paper-blocks";
 import {
   type PaperAlignPair,
@@ -54,6 +56,7 @@ import {
   mapTgtRangeToSrc,
   normalizeLiveElement,
   normalizeMathText,
+  paperSourceQuote,
   tokenizeWords,
 } from "./paper-cross-anchor";
 import { type PaperHighlightLocation, locateQuoteInPaper } from "./paper-highlight-locator";
@@ -169,6 +172,8 @@ const PAPER_SEARCH_CURRENT_HIGHLIGHT = "paper-search-current";
  * paper-anno-current 为侧栏定位的闪烁强调 */
 const PAPER_ANNO_HIGHLIGHT_PREFIX = "paper-anno-";
 const PAPER_ANNO_CURRENT_HIGHLIGHT = "paper-anno-current";
+// 闪烁使用全局唯一的 CSS 名称。新定位接管前先结束旧定位，卸载只清理自己的闪烁。
+let clearActiveFlash: (() => void) | null = null;
 const PAPER_ANNO_COLORS: HighlightColor[] = ["red", "yellow", "green", "blue", "violet"];
 const PAPER_ANNO_STYLES: HighlightStyle[] = ["highlight", "underline", "squiggly"];
 
@@ -354,8 +359,7 @@ function scrollWithDriftCorrection(root: HTMLElement, measure: () => number, con
  * p/h1-h6/blockquote 块的是紧随其后的兄弟节点；统一取"文档顺序上最后一个起点在 div 之前的块"。
  * （compareDocumentPosition 的 PRECEDING 位对"前序兄弟"与"祖先"均成立）
  */
-function buildTranslationDivMap(container: Element): Map<number, Element> {
-  const blocks = listBlocks(container);
+function buildTranslationDivMap(container: Element, blocks = listBlocks(container)): Map<number, Element> {
   const map = new Map<number, Element>();
   let cursor = 0;
   for (const div of Array.from(container.querySelectorAll("[data-translation]"))) {
@@ -471,12 +475,25 @@ function liveSrcOffsetsToSource(
  * （公式段用 katex.renderToString 的产物——与 rehype-katex 同源，textContent 结构一致），
  * 供公式归一在 cfi live 坐标 ↔ 源文坐标之间换算。渲染失败按纯文本处理（归一退化为恒等）。
  */
-function buildVirtualLiveSrc(sourceText: string): Element {
+function buildVirtualLiveSrc({ sourceText, footnoteRefs = [] }: PaperBlock): Element {
   const { spans } = normalizeMathText(sourceText);
   const div = document.createElement("div");
   let last = 0;
+  let nextNote = 0;
+  const appendText = (end: number) => {
+    while (nextNote < footnoteRefs.length && footnoteRefs[nextNote].at <= end) {
+      const { at, label } = footnoteRefs[nextNote++];
+      div.appendChild(document.createTextNode(sourceText.slice(last, at)));
+      const ref = document.createElement("a");
+      ref.setAttribute("data-footnote-ref", "");
+      ref.textContent = label;
+      div.appendChild(ref);
+      last = at;
+    }
+    div.appendChild(document.createTextNode(sourceText.slice(last, end)));
+  };
   for (const span of spans) {
-    div.appendChild(document.createTextNode(sourceText.slice(last, span.origStart)));
+    appendText(span.origStart);
     const raw = sourceText.slice(span.origStart, span.origEnd);
     const display = raw.startsWith("$$");
     const holder = document.createElement("span");
@@ -491,7 +508,7 @@ function buildVirtualLiveSrc(sourceText: string): Element {
     div.appendChild(holder);
     last = span.origEnd;
   }
-  div.appendChild(document.createTextNode(sourceText.slice(last)));
+  appendText(sourceText.length);
   return div;
 }
 
@@ -1034,6 +1051,7 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
       const container = contentRef.current;
       if (!container || !translation) return null;
       const blocks = listBlocks(container);
+      const sources = bindPaperBlocks(blocks, sourceBlocks);
       /** live 句边界（segRoot 坐标）→ 对侧坐标系（stored 译文或 md 源文）：词 token 锚定优先
        * （词级对齐不受两侧切句漂移影响——句索引对应在句数相等但边界错位时会拿错相邻句）；
        * token 换算失败再句索引对应（边界精确 + 句数一致才用）。
@@ -1056,28 +1074,32 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
       };
       if (segRoot.hasAttribute("data-translation")) {
         let b = -1;
-        for (const [idx, div] of buildTranslationDivMap(container)) {
+        for (const [idx, div] of buildTranslationDivMap(container, blocks)) {
           if (div === segRoot) {
             b = idx;
             break;
           }
         }
-        const align = translation.alignments.get(b);
-        const stored = translation.texts.get(b);
+        const source = sources[b];
+        if (!source) return null;
+        const align = translation.alignments.get(source.index);
+        const stored = translation.texts.get(source.index);
         const block = blocks[b];
-        const sourceText = sourceBlocks?.[b]?.sourceText;
-        if (b < 0 || !align || !stored || !block || sourceText == null) return null;
+        const sourceText = source.sourceText;
+        if (!align || !stored || !block) return null;
         const ts = convertSpan(normalizeLiveElement(segRoot), stored);
         const pair = ts ? findAlignPairByTgt(align, ts.start, ts.end) : null;
         // 英文块可能内嵌译文 div（li/td/th）：换算时排除（英文部分是前缀，坐标一致）
         return pair ? srcOffsetsToRange(block, sourceText, pair.ss, pair.se, "[data-translation]") : null;
       }
       const b = blocks.indexOf(segRoot);
-      const align = translation.alignments.get(b);
-      const stored = translation.texts.get(b);
-      const div = buildTranslationDivMap(container).get(b);
-      const sourceText = sourceBlocks?.[b]?.sourceText;
-      if (b < 0 || !align || !stored || !div || sourceText == null) return null;
+      const source = sources[b];
+      if (!source) return null;
+      const align = translation.alignments.get(source.index);
+      const stored = translation.texts.get(source.index);
+      const div = buildTranslationDivMap(container, blocks).get(b);
+      const sourceText = source.sourceText;
+      if (!align || !stored || !div) return null;
       const ss = convertSpan(normalizeLiveElement(segRoot, "[data-translation]"), sourceText);
       const pair = ss ? findAlignPairBySrc(align, ss.start, ss.end) : null;
       return pair ? tgtOffsetsToRange(div, stored, pair.ts, pair.te) : null;
@@ -1507,32 +1529,35 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
   );
 
   // 定位闪烁强调（标注定位 / 图表速跳共用）：paper-anno-current 高亮闪 3 次后清除
-  const flashTimerRef = useRef<number | null>(null);
+  const clearFlashRef = useRef<(() => void) | null>(null);
   const flashRanges = useCallback((ranges: Range[]) => {
     const highlightRegistry = getHighlightRegistry();
     if (!highlightRegistry || typeof Highlight === "undefined") return;
-    if (flashTimerRef.current !== null) window.clearInterval(flashTimerRef.current);
+    clearActiveFlash?.();
     let tick = 0;
-    flashTimerRef.current = window.setInterval(() => {
+    const timer = window.setInterval(() => {
       tick += 1;
-      if (tick % 2 === 1) {
+      if (tick >= 5) {
+        clearFlashRef.current?.();
+      } else if (tick % 2 === 1) {
         highlightRegistry.set(PAPER_ANNO_CURRENT_HIGHLIGHT, new Highlight(...ranges));
       } else {
         highlightRegistry.delete(PAPER_ANNO_CURRENT_HIGHLIGHT);
       }
-      if (tick >= 5) {
-        if (flashTimerRef.current !== null) window.clearInterval(flashTimerRef.current);
-        flashTimerRef.current = null;
-        highlightRegistry.delete(PAPER_ANNO_CURRENT_HIGHLIGHT);
-      }
     }, 260);
+    const release = () => {
+      window.clearInterval(timer);
+      if (clearActiveFlash === release) {
+        highlightRegistry.delete(PAPER_ANNO_CURRENT_HIGHLIGHT);
+        clearActiveFlash = null;
+      }
+      clearFlashRef.current = null;
+    };
+    clearFlashRef.current = release;
+    clearActiveFlash = release;
   }, []);
-  useEffect(
-    () => () => {
-      if (flashTimerRef.current !== null) window.clearInterval(flashTimerRef.current);
-    },
-    [],
-  );
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 正文切换后旧 Range 失效
+  useEffect(() => () => clearFlashRef.current?.(), [body]);
 
   // 图表速跳：图注/表注 quote 全文查找 → 滚动定位（约 1/3 视口）+ 闪烁；未命中返回 false
   const scrollToQuote = useCallback(
@@ -1652,6 +1677,8 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
         }
         return true;
       }
+      // 缺少文献锚点时不能用引用数字全文查找，极易跳到无关数值。
+      if (/^(?:ref-|table-ref-|bib-pdf-)/.test(id)) return false;
       const range = findQuoteRangeExcluding(container, linkText, "a, .katex, [data-paper-metadata]");
       if (!range) return false;
       const top =
@@ -1766,14 +1793,42 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     const byStyleColor = new Map<string, Range[]>();
     const tgtByStyleColor = new Map<string, Range[]>();
     if (container && annotations && annotations.length > 0) {
-      const blocks = viewMode === "original" ? null : listBlocks(container);
-      const divMap = viewMode === "bilingual" ? buildTranslationDivMap(container) : null;
+      const blocks = listBlocks(container);
+      const sources = bindPaperBlocks(blocks, sourceBlocks);
+      const divMap = viewMode === "bilingual" ? buildTranslationDivMap(container, blocks) : null;
       // 单段锚点 → 中文侧映射 Range（元素 + stored 译文 + 对齐表齐备才映射，否则空数组）；
       // 有词级对齐时精确到词/字（T3），否则句吸附（T2，mapSrcRangeToTgt 内部回退）。
       // cfi 偏移是 live 英文 DOM（KaTeX）坐标，align/alignW 是 md 源文坐标：含公式块先经
       // 公式归一换算（srcEl 为 live 英文块；译文模式英文不在 DOM，按源文虚拟重建），
       // 换算失败保留原偏移（既有行为）；无公式块归一为恒等，行为零变化。
       const virtualSrcCache = new Map<number, Element>();
+      const originalBlock = (b: number): Element => {
+        const source = sources[b];
+        if (viewMode !== "translated" || !source || !translation?.texts.has(source.index)) return blocks[b];
+        let el = virtualSrcCache.get(b);
+        if (!el) {
+          el = buildVirtualLiveSrc(source);
+          virtualSrcCache.set(b, el);
+        }
+        return el;
+      };
+      const originals = new Map<number, string>();
+      const originalText = (b: number): string => {
+        const cached = originals.get(b);
+        if (cached !== undefined) return cached;
+        const source = sources[b];
+        // 翻译模式下纯文本块无需为全文回查创建虚拟 DOM。
+        const text =
+          viewMode === "translated" &&
+          source &&
+          translation?.texts.has(source.index) &&
+          !source.footnoteRefs &&
+          !source.sourceText.includes("$")
+            ? source.sourceText
+            : normalizeLiveElement(originalBlock(b), "[data-translation]").raw;
+        originals.set(b, text);
+        return text;
+      };
       const mapSegment = (
         el: Element | null | undefined,
         srcEl: Element | null,
@@ -1781,45 +1836,64 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
         s: number,
         e: number,
       ): Range[] => {
-        const align = translation?.alignments.get(b);
-        const stored = translation?.texts.get(b);
+        const source = sources[b];
+        if (!source) return [];
+        const align = translation?.alignments.get(source.index);
+        const stored = translation?.texts.get(source.index);
         if (!el || !align || !stored) return [];
         let ss = s;
         let se = e;
-        const sourceText = sourceBlocks?.[b]?.sourceText;
-        if (sourceText != null) {
-          let liveEl = srcEl;
-          if (!liveEl) {
-            liveEl = virtualSrcCache.get(b) ?? null;
-            if (!liveEl) {
-              liveEl = buildVirtualLiveSrc(sourceText);
-              virtualSrcCache.set(b, liveEl);
-            }
-          }
-          // 对照模式 li/td/th 块内嵌译文 div：换算时排除（英文部分是前缀，坐标一致）
-          const mapped = liveSrcOffsetsToSource(liveEl, sourceText, s, e, srcEl ? "[data-translation]" : undefined);
-          if (mapped) {
-            ss = mapped.start;
-            se = mapped.end;
-          }
+        const sourceText = source.sourceText;
+        const liveEl = srcEl ?? originalBlock(b);
+        const mapped = liveSrcOffsetsToSource(liveEl, sourceText, s, e, srcEl ? "[data-translation]" : undefined);
+        if (mapped) {
+          ss = mapped.start;
+          se = mapped.end;
         }
         const ranges: Range[] = [];
-        for (const { ts, te } of mapSrcRangeToTgt(align, ss, se, translation?.wordAlignments.get(b)) ?? []) {
+        for (const { ts, te } of mapSrcRangeToTgt(align, ss, se, translation?.wordAlignments.get(source.index)) ?? []) {
           const range = tgtOffsetsToRange(el, stored, ts, te);
           if (range) ranges.push(range);
         }
         return ranges;
       };
       for (const annotation of annotations) {
-        const anchor = parseAnchor(annotation.cfi);
+        const anchor = verifyPaperQuote(
+          parseAnchor(annotation.cfi),
+          annotation.text,
+          blocks.length,
+          originalText,
+          (seg) => {
+            const el = originalBlock(seg.b);
+            const source = sources[seg.b];
+            if (source) {
+              const live = normalizeLiveElement(el, "[data-translation]");
+              if (
+                seg.e <= live.raw.length &&
+                paperSourceQuote(normalizeMathText(source.sourceText), live, seg.s, seg.e) === annotation.text
+              )
+                return true;
+            }
+            const range = anchorToRanges(el, { v: 1, segments: [{ ...seg, b: 0 }] }, [el])?.[0];
+            return !!range && rangeToStructuredText(range) === annotation.text;
+          },
+        );
         const srcRanges: Range[] = [];
         const tgtRanges: Range[] = [];
         if (viewMode === "translated") {
           // 译文模式：锚点偏移对应英文原文（DOM 已替换为译文），quote 兜底必然失败——逐段映射或整块降级
-          if (anchor && blocks) {
+          if (anchor) {
             for (const segment of anchor.segments) {
               const block = blocks[segment.b];
               if (!block) continue;
+              // 原始表格与未翻译块仍是原文，按原偏移精确回显，不能把整格染色。
+              const source = sources[segment.b];
+              if (isRawPaperCell(block) || (source && !translation?.texts.has(source.index))) {
+                const exact = anchorToRanges(container, { v: 1, segments: [segment] }, blocks);
+                if (exact) srcRanges.push(...exact);
+                continue;
+              }
+              if (!source) continue;
               // 译文模式英文块不在 DOM：srcEl 传 null，mapSegment 内按源文虚拟重建
               const mapped = mapSegment(block, null, segment.b, segment.s, segment.e);
               if (mapped.length > 0) {
@@ -1832,15 +1906,11 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
             }
           }
         } else {
-          // 原文/对照模式：锚点精确解析，失配用 text quote 全文模糊兜底（原文侧）
-          let ranges = anchor ? anchorToRanges(container, anchor) : null;
-          if (!ranges && annotation.text) {
-            const fallback = findQuoteRange(container, annotation.text);
-            if (fallback) ranges = [fallback];
-          }
+          // 镜像和侧栏定位都沿用核对后的同一坐标，不取重复摘录的第一个命中。
+          const ranges = anchor ? anchorToRanges(container, anchor, blocks) : null;
           if (ranges) srcRanges.push(...ranges);
           // 对照模式：为每条锚点段追加译文 div 内的映射高亮（无对齐的块静默跳过）
-          if (viewMode === "bilingual" && anchor && divMap && blocks) {
+          if (viewMode === "bilingual" && anchor && ranges && divMap) {
             for (const segment of anchor.segments) {
               tgtRanges.push(
                 ...mapSegment(divMap.get(segment.b), blocks[segment.b] ?? null, segment.b, segment.s, segment.e),
@@ -1960,20 +2030,30 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
       const text = clamped?.toString() ?? "";
       if (!clamped || !text.trim()) return;
       // 块索引：对照模式反查译文 div 归属表；译文模式按块枚举定位（el 本身就是块）
+      const blocks = listBlocks(container);
       let blockIndex = -1;
       if (el.hasAttribute("data-translation")) {
-        for (const [b, div] of buildTranslationDivMap(container)) {
+        for (const [b, div] of buildTranslationDivMap(container, blocks)) {
           if (div === el) {
             blockIndex = b;
             break;
           }
         }
       } else {
-        blockIndex = listBlocks(container).indexOf(el);
+        blockIndex = blocks.indexOf(el);
       }
-      const align = blockIndex >= 0 ? translation?.alignments.get(blockIndex) : undefined;
-      const stored = blockIndex >= 0 ? translation?.texts.get(blockIndex) : undefined;
-      const srcBlock = blockIndex >= 0 ? sourceBlocks?.[blockIndex] : undefined;
+      // blockIndex 只用于 DOM / cfi。翻译和对齐都用源块序号。
+      const srcBlock = bindPaperBlocks(blocks, sourceBlocks)[blockIndex];
+      const align = srcBlock ? translation?.alignments.get(srcBlock.index) : undefined;
+      const stored = srcBlock ? translation?.texts.get(srcBlock.index) : undefined;
+      if (
+        !el.hasAttribute("data-translation") &&
+        (isRawPaperCell(el) || (srcBlock && !stored)) &&
+        el.contains(range.endContainer)
+      ) {
+        openCreatePopupForRange(clamped);
+        return;
+      }
 
       let highlight: CrossHighlight | null = null;
       if (align && stored && srcBlock) {
@@ -1983,7 +2063,7 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
         let mapped: SrcRange | null = null;
         // T3 词级精确路径：live 选区偏移换算回 stored 坐标（一致时直接用；否则公式归一 +
         // 词 token 下标对应，含公式块也能精确），词级映射出英文精确词区间（划中文几个字 → 英文精确词区间）
-        const alignW = translation?.wordAlignments.get(blockIndex);
+        const alignW = translation?.wordAlignments.get(srcBlock.index);
         if (alignW && alignW.length > 0) {
           const normL = normalizeLiveElement(el);
           const normS = normalizeMathText(stored);
@@ -2022,20 +2102,16 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
         }
         if (mapped) {
           // cfi 统一存 live 英文块 DOM 坐标（与英文侧标注一致：anchorToRanges/mapSegment 均按
-          // live 坐标消费）；text/context 同步用 live 文本切片（quote 兜底在 live DOM 查找）。
+          // live 坐标消费）。摘录中的完整公式保留源 LaTeX，避免重复的 KaTeX 展示文本。
           // 对照模式取真实英文块（排除内嵌译文 div）；译文模式英文不在 DOM，按源文虚拟重建
           // （buildVirtualLiveSrc，与 rehype-katex 同源的 textContent 结构）。换算失败 highlight=null
           // （显式降级，不写源坐标——源坐标会被下游当 live 坐标消费，三处错开）。
-          const enBlock = el.hasAttribute("data-translation") ? listBlocks(container)[blockIndex] : null;
-          const liveEl = enBlock ?? buildVirtualLiveSrc(srcBlock.sourceText);
+          const enBlock = el.hasAttribute("data-translation") ? blocks[blockIndex] : null;
+          const liveEl = enBlock ?? buildVirtualLiveSrc(srcBlock);
           const normLive = normalizeLiveElement(liveEl, enBlock ? "[data-translation]" : undefined);
-          const liveOffsets = mapSourceOffsetsToLive(
-            normalizeMathText(srcBlock.sourceText),
-            normLive,
-            mapped.ss,
-            mapped.se,
-          );
-          const enText = liveOffsets ? normLive.raw.slice(liveOffsets.start, liveOffsets.end) : "";
+          const normSource = normalizeMathText(srcBlock.sourceText);
+          const liveOffsets = mapSourceOffsetsToLive(normSource, normLive, mapped.ss, mapped.se);
+          const enText = liveOffsets ? paperSourceQuote(normSource, normLive, liveOffsets.start, liveOffsets.end) : "";
           if (liveOffsets && enText.trim()) {
             highlight = {
               cfi: serializeAnchor({ v: 1, segments: [{ b: blockIndex, s: liveOffsets.start, e: liveOffsets.end }] }),
@@ -2055,7 +2131,7 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
         position: computePopupPosition(clamped.getBoundingClientRect(), PAPER_ANNO_POPUP_WIDTH_COMPACT),
       });
     },
-    [computePopupPosition, setPopupState, translation, sourceBlocks],
+    [computePopupPosition, setPopupState, translation, sourceBlocks, openCreatePopupForRange],
   );
 
   // 左键 mouseup：有效选区 → 新建弹窗；折叠选区 → 命中已有高亮则回显弹窗，否则收起
@@ -2075,7 +2151,7 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
           openTranslationPopup(translationEl, range);
           return;
         }
-        // 译文模式：块内容即译文（未翻块保持英文）——同样按译文划词处理（有对齐才可标亮）
+        // 保留原文的独立块（含文献、原始表格）可直接标注。译文块须经对齐。
         if (viewMode === "translated") {
           const block = findBlockForNode(container, range.startContainer);
           if (block) openTranslationPopup(block, range);
@@ -2288,7 +2364,14 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
           {hasMetadata && <MetadataBlock metadata={metadata} viewMode={viewMode} translatedMeta={translatedMeta} />}
           <ReactMarkdown
             remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkMath]}
-            rehypePlugins={[rehypeRaw, rehypeMathSourceAttr, rehypeKatex, rehypeSlug, rehypeDelTilde]}
+            rehypePlugins={[
+              rehypePaperTables,
+              rehypeRaw,
+              rehypeMathSourceAttr,
+              rehypeKatex,
+              rehypeSlug,
+              rehypeDelTilde,
+            ]}
             components={components}
           >
             {renderedBody}

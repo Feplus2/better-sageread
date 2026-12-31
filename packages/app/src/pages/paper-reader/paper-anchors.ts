@@ -137,9 +137,12 @@ export function rangeToAnchor(container: Element, range: Range): PaperAnchor | n
 }
 
 /** 锚点 → 每相交块一个 Range；块索引缺失或偏移越界（块失配）返回 null，调用方走 quote 兜底 */
-export function anchorToRanges(container: Element, anchor: PaperAnchor): Range[] | null {
+export function anchorToRanges(
+  container: Element,
+  anchor: PaperAnchor,
+  blocks = listBlocks(container),
+): Range[] | null {
   if (anchor.v !== 1 || anchor.segments.length === 0) return null;
-  const blocks = listBlocks(container);
   const ranges: Range[] = [];
   for (const segment of anchor.segments) {
     const block = blocks[segment.b];
@@ -153,6 +156,35 @@ export function anchorToRanges(container: Element, anchor: PaperAnchor): Range[]
     ranges.push(range);
   }
   return ranges;
+}
+
+/**
+ * 重解析后旧序号仍可能合法。单段标注必须能读回原摘录；失配时只接受原文块内的
+ * 唯一精确命中。保留旧 cfi，不把重定位结果静默落库。跨块和结构化公式另循原路径。
+ */
+export function verifyPaperQuote(
+  anchor: PaperAnchor | null,
+  quote: string | undefined,
+  count: number,
+  originalText: (domIndex: number) => string,
+  matchesStructured?: (segment: PaperAnchorSegment) => boolean,
+): PaperAnchor | null {
+  if (!quote?.trim() || (anchor && anchor.segments.length > 1)) return anchor;
+  const segment = anchor?.segments[0];
+  if (segment && segment.b >= 0 && segment.b < count && segment.s >= 0 && segment.e > segment.s) {
+    const text = originalText(segment.b);
+    if (segment.e <= text.length && text.slice(segment.s, segment.e) === quote) return anchor;
+    if (quote.includes("$") && matchesStructured?.(segment)) return anchor;
+  }
+  let found: PaperAnchorSegment | null = null;
+  for (let b = 0; b < count; b++) {
+    const text = originalText(b);
+    const s = text.indexOf(quote);
+    if (s < 0) continue;
+    if (found || text.indexOf(quote, s + 1) !== -1) return null;
+    found = { b, s, e: s + quote.length };
+  }
+  return found ? { v: 1, segments: [found] } : null;
 }
 
 /** text quote 兜底：容器全文（跨文本节点、跨块）查找首个匹配，命中返回 Range */
@@ -232,7 +264,13 @@ export function parseAnchor(cfi: string): PaperAnchor | null {
     const parsed = JSON.parse(cfi) as PaperAnchor;
     if (parsed?.v !== 1 || !Array.isArray(parsed.segments)) return null;
     const valid = parsed.segments.every(
-      (s) => typeof s?.b === "number" && typeof s?.s === "number" && typeof s?.e === "number",
+      (s) =>
+        Number.isSafeInteger(s?.b) &&
+        s.b >= 0 &&
+        Number.isSafeInteger(s?.s) &&
+        s.s >= 0 &&
+        Number.isSafeInteger(s?.e) &&
+        s.e > s.s,
     );
     return valid ? parsed : null;
   } catch {

@@ -38,10 +38,10 @@ const STUBS = {
     export const writeFile = (path, contents) => fsWriteFile(path, contents);
     export const writeTextFile = (path, contents) => fsWriteFile(path, contents, "utf8");
   `,
-  "@tauri-apps/plugin-dialog": `export const save = async () => null;`,
-  "@tauri-apps/plugin-opener": `export const openPath = async () => {};`,
+  "@tauri-apps/plugin-dialog": "export const save = async () => null;",
+  "@tauri-apps/plugin-opener": "export const openPath = async () => {};",
   "js-md5": `export const md5 = () => "md5-stub";`,
-  sonner: `export const toast = { success(){}, error(){}, info(){}, warning(){} };`,
+  sonner: "export const toast = { success(){}, error(){}, info(){}, warning(){} };",
 };
 const stubPlugin = {
   name: "test-stubs",
@@ -286,12 +286,18 @@ console.log("\n[5] HTML 构建");
   assert("作者信息", html.includes("Alice Smith"));
   assert("公式已 KaTeX 烘焙", html.includes("katex"));
   assert("无公式占位符残留", !html.includes("@@PAPER_MATH"));
-  assert("行间公式未被 <p> 包裹（块级对齐）", html.includes("katex-display") && !html.includes('<p><span class="katex-display"'));
+  assert(
+    "行间公式未被 <p> 包裹（块级对齐）",
+    html.includes("katex-display") && !html.includes('<p><span class="katex-display"'),
+  );
   assert("图片已内嵌 data URI", html.includes(`data:image/jpeg;base64,${btoa("fake-jpeg-bytes")}`));
   assert("译文 div 保留", html.includes("paper-translation"));
   assert("标注卡片区", html.includes("annotations-section") && html.includes("标注（2 条）"));
   assert("标注 quote 渲染", html.includes("inline math quote"));
-  assert("无 script 注入残留", !/<script(?![^>]*window\.print)/.test(html.replace("window.addEventListener('load', () => window.print());", "")));
+  assert(
+    "无 script 注入残留",
+    !/<script(?![^>]*window\.print)/.test(html.replace("window.addEventListener('load', () => window.print());", "")),
+  );
 }
 
 // ─── 7. HTML 标注内联高亮 ───
@@ -407,7 +413,12 @@ console.log("\n[8] 译文模式标注内联（跨语言映射）");
     ...BASE,
     mode: "translated",
     translationMap: new Map([[intro.index, zhText]]),
-    translationFile: { version: 1, lang: "zh", updatedAt: "", blocks: { [String(intro.index)]: { hash: "h", text: zhText } } },
+    translationFile: {
+      version: 1,
+      lang: "zh",
+      updatedAt: "",
+      blocks: { [String(intro.index)]: { hash: "h", text: zhText } },
+    },
     includeAnnotations: true,
     includeImages: true,
     annotations: [annotation],
@@ -457,6 +468,79 @@ console.log("\n[9] 对照模式中文侧镜像");
     "中文侧镜像（低透明 pa-mark-tgt）",
     /<mark class="pa-mark pa-mark-tgt pa-mark-highlight"[^>]*>行内公式<\/mark>/.test(html),
     html.match(/.{60}行内公式.{60}/)?.[0],
+  );
+}
+
+// 混合表格：批注中存储 DOM 块号，译本中的 key 使用源块号。
+{
+  const mixed = "Before.\n\n<table><tr><td>123</td></tr></table>\n\n| A |\n|---|\n| B |\n\nAfter.";
+  const sources = cutPaperBlocks(mixed);
+  const idx = sources.find((s) => s.sourceText === "After.").index;
+  const anchor = (b, e) => JSON.stringify({ v: 1, segments: [{ b, s: 0, e }] });
+  const html = await buildPaperExportHtml({
+    ...BASE,
+    markdown: mixed,
+    mode: "translated",
+    includeAnnotations: true,
+    includeImages: true,
+    annotations: [
+      { id: "n-raw", cfi: anchor(1, 2), text: "12", createdAt: 1 },
+      { id: "n-end", cfi: anchor(idx + 1, 6), text: "After.", createdAt: 2 },
+    ],
+    format: "html",
+    translationMap: new Map([[idx, "正确段。"]]),
+    translationFile: { blocks: { [idx]: { text: "正确段。", align: [{ ss: 0, se: 6, ts: 0, te: 4 }] } } },
+  });
+  assert("原始表格仅标选中字符", /<mark [^>]*>12<\/mark>3/.test(html));
+  assert("表后标注按源块序号读取译文", /<mark [^>]*>正确段。<\/mark>/.test(html));
+}
+
+// 重解析后旧块号仍有效时，导出也核对原文。编号引用的位置不能由相同数字猜测。
+{
+  const md = 'Wrong block.\n\nOriginal quote.\n\nSee [1](#ref-1).\n\n<a id="ref-1"></a>Reference.';
+  const html = await buildPaperExportHtml({
+    ...BASE,
+    markdown: md,
+    mode: "translated",
+    includeAnnotations: true,
+    includeImages: true,
+    annotations: ["Original", "Missing"].map((text) => ({
+      id: text,
+      text,
+      createdAt: 1,
+      cfi: JSON.stringify({ v: 1, segments: [{ b: 0, s: 0, e: text.length }] }),
+    })),
+    format: "html",
+    translationMap: new Map([[2, "第 1 组见文献1。"]]),
+    translationFile: { blocks: { 2: { text: "第 1 组见文献1。", citationOffsets: [8] } } },
+  });
+  assert("导出旧锚点时核对原句", /<mark [^>]*>Original<\/mark> quote/.test(html));
+  assert("找不到旧文不挂到错误块", !/<mark [^>]*>Wrong/.test(html));
+  assert("译文导出保留文献链接", /第 1 组见文献<a [^>]*href="#ref-1"[^>]*>1<\/a>。/.test(html));
+}
+
+// 词数相同时按英文偏移套用中文会看似成功，必须以实际对齐表为准。
+for (const block of [undefined, { text: "甲乙。" }, { text: "旧译。", align: [{ ss: 0, se: 11, ts: 0, te: 3 }] }]) {
+  const html = await buildPaperExportHtml({
+    ...BASE,
+    mode: "translated",
+    format: "html",
+    markdown: "Alpha beta.",
+    includeAnnotations: true,
+    annotations: [
+      {
+        id: "missing-align",
+        createdAt: 1,
+        text: "Alpha",
+        cfi: JSON.stringify({ v: 1, segments: [{ b: 0, s: 0, e: 5 }] }),
+      },
+    ],
+    translationMap: new Map([[0, "甲乙。"]]),
+    translationFile: { blocks: { 0: block } },
+  });
+  assert(
+    "无对应对齐表时保留文末批注，不用原文偏移误标译文",
+    !html.includes("<mark") && html.includes("annotations-section"),
   );
 }
 

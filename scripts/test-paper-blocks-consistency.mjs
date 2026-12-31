@@ -45,9 +45,16 @@ const [{ renderPaperBody }, blocksMod, anchorsMod, metadataMod, sentencesMod] = 
   bundle(join(root, "packages/app/src/pages/paper-reader/paper-sentences.ts"), "paper-sentences.mjs"),
 ]);
 const { cutPaperBlocks, buildPaperViewMarkdown } = blocksMod;
-const { listBlocks } = anchorsMod;
+const { listBlocks, verifyPaperQuote, anchorToRanges } = anchorsMod;
+const { bindPaperBlocks, isRawPaperCell } = await bundle(
+  join(root, "packages/app/src/pages/paper-reader/paper-block-map.ts"),
+  "paper-block-map.mjs",
+);
+globalThis.NodeFilter = dom.window.NodeFilter;
 const { parsePaperMarkdown } = metadataMod;
 const { segmentSentences } = sentencesMod;
+const { normalizeMathText, normalizeLiveElement, mapSourceOffsetsToLive, mapOffsetsMathAware, paperSourceQuote } =
+  await bundle(join(root, "packages/app/src/pages/paper-reader/paper-cross-anchor.ts"), "paper-cross-anchor.mjs");
 
 let passed = 0;
 const failures = [];
@@ -273,6 +280,134 @@ check("句索引换算：oneLine 折叠换行后切句结果不变（T2 stored �
       assert(sa === sb, `第 ${i} 句内容漂移:\n  ${sa}\n  ${sb}`);
     }
   }
+});
+
+const mixedTables = [
+  "Before the table.",
+  '<table class="source"><tr><th>Raw</th><th>Units</th></tr><tr><td>42</td><td>V</td></tr></table>',
+  "After the raw table.",
+  "| Cell | Value |\n|---|---|\n| Sodium | 3 |",
+  "<TABLE><tr><td>End</td></tr></TABLE>",
+  "Final paragraph.",
+].join("\n\n");
+for (const mode of ["original", "bilingual", "translated"]) {
+  check(`${mode}：HTML 与 GFM 表格交错，只排除原始表格的单元格，保留原文锚点`, () => {
+    const src = cutPaperBlocks(mixedTables);
+    const zh = new Map(src.map((x) => [x.index, `译段${x.index}`]));
+    const doc = mode === "original" ? mixedTables : buildPaperViewMarkdown(mixedTables, zh, mode);
+    const els = enumerateDomBlocks(doc);
+    const map = bindPaperBlocks(els, src);
+    assert(els.length === 12 && src.length === 7, `Unexpected table sizes ${els.length}/${src.length}`);
+    const expected = [0, null, null, null, null, 1, 2, 3, 4, 5, null, 6];
+    for (let b = 0; b < els.length; b++) {
+      assert((map[b]?.index ?? null) === expected[b], `block mismatch at DOM ${b}`);
+      assert(isRawPaperCell(els[b]) === (expected[b] === null), `cell type ${b}`);
+      if (mode === "translated" && map[b])
+        assert(els[b].textContent.trim() === zh.get(map[b].index), `wrong translation ${b}`);
+    }
+    assert(els[3].textContent === "42", "raw table cell mutated");
+    const anchor = { v: 1, segments: [{ b: 3, s: 0, e: 1 }] };
+    assert(anchorToRanges(els[3].parentElement, anchor, els)?.[0].toString() === "4", "raw cell offsets");
+    assert(map[5].index === 1 && map[11].index === 6, "post-table indices");
+    const noHeading = bindPaperBlocks(els, [{ ...src[0], kind: "h1" }, ...src.slice(1)]);
+    assert(!noHeading.some(Boolean), "unmatched structure must not create new anchors");
+  });
+}
+
+check("脚注按首次出现编号，重复序号、前后选词和整句标点回读与 DOM 相同", () => {
+  const doc = "First[^z].\n\nA[^y][^z]word and $x^2$ after[^y].\n\nThird[^z].\n\n[^y]: Y\n\n[^z]: Z";
+  const src = cutPaperBlocks(doc);
+  const els = enumerateDomBlocks(doc);
+  const block = src[1];
+  assert(block.sourceText === "Aword and $x^2$ after.", "序号不能污染旧译本");
+  assert(block.footnoteRefs.map((r) => r.label).join() === "2,1,2", "编号顺序错误");
+  assert(block.footnoteRefs.map((r) => r.at).join() === "1,1,21", "源坐标错误");
+  const clean = normalizeMathText(block.sourceText);
+  const live = normalizeLiveElement(els[1]);
+  assert(live.text === clean.text && live.raw.startsWith("A21word") && live.raw.endsWith("after2."), "DOM 归一失败");
+  for (const [i, words] of [
+    [1, ["after"]],
+    [2, ["Third", "Third."]],
+  ]) {
+    const orig = normalizeMathText(src[i].sourceText);
+    const rendered = normalizeLiveElement(els[i]);
+    for (const word of words) {
+      const start = orig.raw.indexOf(word);
+      const offsets = mapSourceOffsetsToLive(orig, rendered, start, start + word.length);
+      const back = mapOffsetsMathAware(rendered, orig, offsets.start, offsets.end);
+      assert(orig.raw.slice(back.start, back.end) === word, word);
+      assert(rendered.raw.slice(offsets.start, offsets.end) === (word === "Third." ? "Third1." : word), word);
+    }
+  }
+  const adjacent = "A[^n][^m]word.\n\n[^m]: M\n\n[^n]: N";
+  const from = normalizeMathText("Aword.");
+  const to = normalizeLiveElement(enumerateDomBlocks(adjacent)[0]);
+  assert(
+    mapSourceOffsetsToLive(from, to, 0, 1)?.end === 1 && mapSourceOffsetsToLive(from, to, 1, 5)?.start === 3,
+    "两侧词边界",
+  );
+  assert(!mapOffsetsMathAware(to, from, 1, 3), "单选脚注序号不可当正文");
+});
+
+check("整段映射保留首尾公式、脚注数字与标点，摘录中每个公式只保留一份原始 LaTeX", () => {
+  const md = "$^{1,2}$ Data with $x^2$[^a] and units $m^2$.\n\nA final term $u_3$.\n\n[^a]: reference.";
+  const sources = cutPaperBlocks(md);
+  const els = enumerateDomBlocks(md);
+  for (const [i, text] of ["$^{1,2}$ Data with $x^2$1 and units $m^2$.", "A final term $u_3$."].entries()) {
+    const source = normalizeMathText(sources[i].sourceText);
+    const live = normalizeLiveElement(els[i]);
+    const all = mapSourceOffsetsToLive(source, live, 0, source.raw.length);
+    assert(all?.start === 0 && all.end === live.raw.length, "整段丢失首尾");
+    const back = mapOffsetsMathAware(live, source, all.start, all.end);
+    assert(back?.start === 0 && back.end === source.raw.length, "逆向坐标错误");
+    assert(paperSourceQuote(source, live, all.start, all.end) === text, "公式重复或脚注消失");
+  }
+});
+
+check("连续中文中补回脚注和图片不能截断普通引用、上标引用、图片路径或公式", () => {
+  for (const [source, first] of [
+    ["Consider [7](#ref-7) and[^n] examples from the paper.", false],
+    ["Evidence[^n] is supported by [7](#ref-7).", true],
+    ["A reference <sup>[7](#ref-7)</sup>[^n] and other comparisons.", false],
+    ["See [7](#ref-7) for ![sample](imgs/a.png) confirmation[^n].", false],
+  ]) {
+    const text = "见文献7。";
+    const view = buildPaperViewMarkdown(`${source}\n\n[^n]: note`, new Map([[0, text]]), "translated", undefined, {
+      0: { text, citationOffsets: [3] },
+    });
+    const block = enumerateDomBlocks(view)[0];
+    assert(view.indexOf("[^n]") < view.indexOf("[7]") === first, view);
+    assert(
+      block.querySelector("a[href='#ref-7']")?.textContent === "7" && block.querySelector("[data-footnote-ref]"),
+      view,
+    );
+    if (source.includes("<sup>")) assert(block.querySelector("sup > a[href='#ref-7']"), view);
+    if (source.includes("![")) assert(block.querySelector("img")?.getAttribute("src") === "imgs/a.png", view);
+  }
+  const restored = blocksMod.restoreFootnoteRefs("Long enough[^z] text[^z] end.", "能量为$x^2+y^2$。[^z]");
+  assert(restored.includes("$x^2+y^2$") && restored.split("[^z]").length === 3, restored);
+});
+
+check("原位置有效但文本错误时核对唯一摘录，遇到重复、丢失或同段重复时挂起", () => {
+  const old = { v: 1, segments: [{ b: 0, s: 0, e: 4 }] };
+  assert(!anchorsMod.parseAnchor(JSON.stringify({ v: 1, segments: [{ b: 0.5, s: 0, e: 2 }] })), "小数块号禁止访问 DOM");
+  const checkQuote = (lines) => verifyPaperQuote(old, "body", lines.length, (b) => lines[b]);
+  assert(checkQuote(["body", "body"]) === old, "preserve existing valid coordinates");
+  const fixed = checkQuote(["else", "new body text"]);
+  assert(fixed?.segments[0].b === 1 && fixed.segments[0].s === 4 && fixed.segments[0].e === 8, "unique recovery");
+  assert(!checkQuote(["else", "body", "body"]) && !checkQuote(["else", "body body"]), "ambiguous quote");
+  assert(!checkQuote(["gone"]), "missing quote");
+  assert(
+    verifyPaperQuote(
+      old,
+      "$x$",
+      1,
+      () => "xx",
+      () => true,
+    ) === old,
+    "structured formula",
+  );
+  assert(old.segments[0].b === 0, "must not mutate cfi");
 });
 
 rmSync(outDir, { recursive: true, force: true });

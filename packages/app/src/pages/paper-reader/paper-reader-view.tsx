@@ -304,8 +304,14 @@ function PaperReaderView({ paperId, title, viewSleeping = false }: PaperReaderVi
   // 视图 markdown：原文直传；译文/对照模式用译本重建（块数量顺序与原文一致，锚点天然安全）
   const displayMarkdown = useMemo(() => {
     if (!markdown || viewMode === "original" || !translationMap) return markdown;
-    return buildPaperViewMarkdown(markdown, translationMap, viewMode, footnoteTranslationMap ?? undefined);
-  }, [markdown, viewMode, translationMap, footnoteTranslationMap]);
+    return buildPaperViewMarkdown(
+      markdown,
+      translationMap,
+      viewMode,
+      footnoteTranslationMap ?? undefined,
+      translationFile?.blocks,
+    );
+  }, [markdown, viewMode, translationMap, footnoteTranslationMap, translationFile]);
 
   const handleViewModeChange = useCallback(
     (mode: PaperViewMode) => {

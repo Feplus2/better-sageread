@@ -15,7 +15,13 @@ import {
   getUtilityModel,
   utilityTaskProviderOptions,
 } from "@/ai/providers/factory";
-import { cutPaperBlocks, extractPaperFootnotes } from "@/pages/paper-reader/paper-blocks";
+import { type PaperBlock, extractPaperFootnotes, planPaperTranslation } from "@/pages/paper-reader/paper-blocks";
+import {
+  type SourceCitation,
+  decodePaperCitations,
+  maskPaperCitations,
+  renderPaperCitations,
+} from "@/pages/paper-reader/paper-citations";
 import type { PaperAlignPair } from "@/pages/paper-reader/paper-cross-anchor";
 import { parsePaperMarkdown } from "@/pages/paper-reader/paper-metadata";
 import { recordAuxUsage } from "@/services/ai-usage-service";
@@ -31,6 +37,8 @@ export interface PaperTranslationBlock {
   /** 块源文本 sha256 前 16 hex */
   hash: string;
   text: string;
+  /** 文内引用在译文纯文本中的起点，按源文链接顺序。旧文件可缺省。 */
+  citationOffsets?: number[];
   /** T2 句级对齐表（译文 text 内偏移 ↔ 块源文本 textContent 内偏移，格式见 paper-cross-anchor.ts） */
   align?: PaperAlignPair[];
   /** 计算 align 时译文 text 的 sha256 前 16 hex（幂等键：译文未变则对齐不重算） */
@@ -108,8 +116,7 @@ async function paperDirOf(paperId: string): Promise<string> {
   return join(base, "books", paperId);
 }
 
-/** 读取平行译本；不存在/损坏返回 null */
-export async function loadPaperTranslation(paperId: string): Promise<PaperTranslationFile | null> {
+async function readTranslationFile(paperId: string): Promise<PaperTranslationFile | null> {
   try {
     const dir = await paperDirOf(paperId);
     const path = await join(dir, TRANSLATION_FILE);
@@ -121,6 +128,47 @@ export async function loadPaperTranslation(paperId: string): Promise<PaperTransl
     console.warn("读取论文译本失败:", error);
     return null;
   }
+}
+
+async function readReferences(dir: string): Promise<string | null> {
+  try {
+    const path = await join(dir, "references.json");
+    return (await exists(path)) ? await readTextFile(path) : null;
+  } catch {
+    // 可选产物不可读时，保持全量翻译，不能凭标题或编号猜测文献范围。
+    return null;
+  }
+}
+
+/** 旧译本没有链接坐标，允许继续阅读。新译本若坐标损坏，保留原文并在续翻时修复该段。 */
+function validTranslation(block: PaperTranslationBlock, links?: SourceCitation[]): boolean {
+  return (
+    typeof block?.text === "string" &&
+    !!block.text.trim() &&
+    (block.citationOffsets === undefined ||
+      renderPaperCitations(block.text, links ?? [], block.citationOffsets) !== null)
+  );
+}
+
+/** 阅读、导出和对齐都以原文显示已核实文献。只过滤内存副本，打开旧译本不改磁盘。 */
+export async function loadPaperTranslation(paperId: string, markdown?: string): Promise<PaperTranslationFile | null> {
+  const file = await readTranslationFile(paperId);
+  if (!file) return null;
+  try {
+    const dir = await paperDirOf(paperId);
+    const refs = await readReferences(dir);
+    if (refs || Object.values(file.blocks).some((block) => block?.citationOffsets !== undefined)) {
+      const source = markdown ?? (await readTextFile(await join(dir, "paper.md")));
+      const { preserved, citations } = planPaperTranslation(source, refs);
+      for (const [key, block] of Object.entries(file.blocks)) {
+        const index = Number(key);
+        if (preserved.has(index) || !validTranslation(block, citations.get(index))) delete file.blocks[key];
+      }
+    }
+  } catch (error) {
+    console.warn("无法核实论文参考文献，保留原有译本:", error);
+  }
+  return file;
 }
 
 /** 写回平行译本（翻译逐批落盘 / T2 对齐结果写回共用） */
@@ -157,6 +205,9 @@ function buildBatchPrompt(
   const glossaryNote = glossary?.length
     ? `\n\n术语表（以下术语必须严格采用给定译法，全篇保持一致）：\n${glossary.map((g) => `${g.src} → ${g.tgt}`).join("\n")}`
     : "";
+  const citationNote = batch.some((item) => item.text.includes("⟦C"))
+    ? "\n6. ⟦C1⟧ 等是文献引用。每条内按原顺序逐个保留，放在对应语句中，不得增删、改写、换序或添加链接。"
+    : "";
   return `你是专业的学术论文翻译引擎。把给定英文论文片段逐条翻译为简体中文。
 
 要求：
@@ -164,7 +215,7 @@ function buildBatchPrompt(
 2. $...$ 与 $$...$$ 包裹的数学公式、代码片段、URL、DOI、参考文献条目、[^...] 脚注引用标记原样保留，不得翻译或改动。
 3. 保留原文的 Markdown 行内格式（**粗体**、*斜体*、\`代码\`、链接文字可译但保留 [文字](URL) 结构）。
 4. ![...](...) 图片引用必须原样保留（路径与定界符不得改动），不得翻译、删除或改写为普通文字。
-5. 输入是 JSON 数组 [{"index":N,"text":"..."}]，只输出 JSON 数组 [{"index":N,"text":"译文"}]：index 与输入一一对应、不得遗漏或新增，不要输出任何其他文字或解释。${glossaryNote}${strictNote}
+5. 输入是 JSON 数组 [{"index":N,"text":"..."}]，只输出 JSON 数组 [{"index":N,"text":"译文"}]：index 与输入一一对应、不得遗漏或新增，不要输出任何其他文字或解释。${citationNote}${glossaryNote}${strictNote}
 
 待翻译内容：
 ${JSON.stringify(batch)}`;
@@ -222,6 +273,7 @@ const GLOSSARY_MAX_ITEMS = 80;
  */
 async function extractGlossary(
   markdown: string,
+  translatable: PaperBlock[],
   model: ReturnType<typeof createModelInstance>,
   signal?: AbortSignal,
   providerOptions?: Record<string, Record<string, any>>,
@@ -232,8 +284,7 @@ async function extractGlossary(
   if (metadata.title) parts.push(`标题：${metadata.title}`);
   if (metadata.abstract) parts.push(`摘要：${metadata.abstract}`);
   let chars = 0;
-  for (const block of cutPaperBlocks(markdown)) {
-    if (!block.translatable) continue;
+  for (const block of translatable) {
     if (chars + block.sourceText.length > GLOSSARY_SAMPLE_CHARS) break;
     parts.push(block.sourceText);
     chars += block.sourceText.length;
@@ -408,7 +459,7 @@ async function stampTranslationRunState(paperId: string, state: "complete" | "pa
 /**
  * 翻译论文正文块 + 元数据。
  * force=false 时 hash 匹配的块跳过重翻（幂等/断点续翻）；force=true 全部重翻。
- * 每批落盘一次；signal 取消时抛出前，已翻译部分均已持久化。
+ * 每批落盘一次。取消时先等待在途批次退出，落盘已有译文，再返回取消状态。
  * 单批容错：生成/解析失败先以"严格 JSON"措辞重试 1 次，仍失败则跳过该批并计数（failedBatches），
  * 继续后续批次，不再整体中止；被跳过的块不落盘，续翻（force=false）时自动补翻。
  */
@@ -432,27 +483,38 @@ export async function translatePaper(options: {
   const aux = { providerId: utilityModel.providerId, modelId: utilityModel.modelId };
 
   const dir = await paperDirOf(paperId);
-  const blocks = cutPaperBlocks(markdown);
-  const translatable = blocks.filter((block) => block.translatable);
+  const { blocks, preserved, citations } = planPaperTranslation(markdown, await readReferences(dir));
+  // 保留源块序号。原样显示的文献不计入工作量、缓存命中、术语表和对齐任务。
+  const translatable = blocks.filter((block) => block.translatable && !preserved.has(block.index));
   // 版本锚：所译内容的整篇 hash（调用方传入的均为 paper.md 原文，口径同 Rust 侧 paper.md 文件 sha256）
   const sourceHash = await hashBlockText(markdown);
 
-  const existing = force ? null : await loadPaperTranslation(paperId);
-  const working: Record<string, PaperTranslationBlock> = { ...(existing?.blocks ?? {}) };
+  const existing = force ? null : await readTranslationFile(paperId);
+  // 只复用本次源文中仍然匹配的条目，避免重解析后把过期译文写进新版本快照。
+  const working: Record<string, PaperTranslationBlock> = {};
 
   const hashes = new Map<number, string>();
   for (const block of translatable) {
-    hashes.set(block.index, await hashBlockText(block.sourceText));
+    const hash = await hashBlockText(block.sourceText);
+    hashes.set(block.index, hash);
+    const cached = existing?.blocks[block.index];
+    if (cached?.hash === hash && validTranslation(cached, citations.get(block.index))) working[block.index] = cached;
   }
   const pending = translatable
-    .filter((block) => working[String(block.index)]?.hash !== hashes.get(block.index))
-    .map((block) => ({ index: block.index, text: block.sourceText }));
+    .filter((block) => !working[block.index])
+    .map((block) => ({
+      index: block.index,
+      text: maskPaperCitations(block.sourceText, citations.get(block.index)),
+    }));
 
   // 脚注（[^id]: 定义）：不占块序号，以 fn:<id> 独立键入译本（与正文块同一幂等 hash 语义）
   const footnotes = extractPaperFootnotes(markdown);
   const fnHashes = new Map<string, string>();
   for (const fn of footnotes) {
-    fnHashes.set(fn.id, await hashBlockText(fn.text));
+    const hash = await hashBlockText(fn.text);
+    fnHashes.set(fn.id, hash);
+    const cached = existing?.blocks[`fn:${fn.id}`];
+    if (cached?.hash === hash && typeof cached.text === "string" && cached.text.trim()) working[`fn:${fn.id}`] = cached;
   }
   const pendingFootnotes = footnotes
     .filter((fn) => working[`fn:${fn.id}`]?.hash !== fnHashes.get(fn.id))
@@ -467,29 +529,33 @@ export async function translatePaper(options: {
   // 动态术语表：有待翻块且（无既有术语表或强制重翻）时，首轮先抽取并注入后续所有批次；
   // 抽取失败不阻断翻译（按无术语表继续）；force=false 续翻复用译本中已有术语表
   let glossary = existing?.glossary ?? null;
-  if (pending.length > 0 && (!glossary || force)) {
+  if (!signal?.aborted && pending.length > 0 && (!glossary || force)) {
     try {
-      const extracted = await extractGlossary(markdown, model, signal, taskOptions, {
+      const extracted = await extractGlossary(markdown, translatable, model, signal, taskOptions, {
         providerId: utilityModel.providerId,
         modelId: utilityModel.modelId,
       });
       if (extracted) glossary = extracted;
     } catch (error) {
-      if (signal?.aborted) throw error; // 取消优先
-      console.warn("术语表抽取失败，按无术语表继续翻译:", error);
+      if (!signal?.aborted) console.warn("术语表抽取失败，按无术语表继续翻译:", error);
     }
   }
 
-  const save = async () => {
-    const file: PaperTranslationFile = {
-      version: 1,
-      lang: PAPER_TRANSLATION_LANG,
-      updatedAt: new Date().toISOString(),
-      sourceHash,
-      ...(glossary ? { glossary } : {}),
-      blocks: working,
-    };
-    await writeTextFile(await join(dir, TRANSLATION_FILE), JSON.stringify(file, null, 2));
+  // 模型可以并发，文件必须按提交顺序写完，避免较早的快照覆盖后续批次。
+  let writes = Promise.resolve();
+  const save = () => {
+    writes = writes.then(async () => {
+      const file: PaperTranslationFile = {
+        version: 1,
+        lang: PAPER_TRANSLATION_LANG,
+        updatedAt: new Date().toISOString(),
+        sourceHash,
+        ...(glossary ? { glossary } : {}),
+        blocks: working,
+      };
+      await writeTextFile(await join(dir, TRANSLATION_FILE), JSON.stringify(file, null, 2));
+    });
+    return writes;
   };
 
   /** 单批生成+解析；strict=true 时附加"严格 JSON"措辞（重试用） */
@@ -503,7 +569,12 @@ export async function translatePaper(options: {
       providerOptions: taskOptions,
     });
     if (aux) recordAuxUsage(aux.providerId, aux.modelId, usage, "translate");
-    return parseBatchResponse(text);
+    const items = parseBatchResponse(text);
+    const expected = new Set(batch.map((item) => item.index));
+    if (items.length !== batch.length || items.some((item) => !expected.delete(item.index))) {
+      throw new Error("译文块与输入序号不一一对应");
+    }
+    return items;
   };
 
   const result = (cancelled: boolean): TranslateResult => ({
@@ -514,7 +585,7 @@ export async function translatePaper(options: {
     cancelled,
   });
 
-  // 3 路并发处理批次（各批写入按块索引互不相交；save 全量快照幂等），墙钟时间约为串行的 1/3
+  // 三路并发请求，落盘按序。
   const TRANSLATE_CONCURRENCY = 3;
   const batches = makeBatches(pending);
   let nextBatch = 0;
@@ -528,26 +599,30 @@ export async function translatePaper(options: {
       try {
         translated = await generateBatch(batch, false);
       } catch (error) {
-        if (signal?.aborted) throw error; // 取消优先：保持整体中止语义（调用方按取消处理）
+        if (signal?.aborted) return; // 等待其他 worker 退出后统一落盘
         console.warn("论文翻译批次失败，以严格 JSON 措辞重试一次:", error);
         try {
           translated = await generateBatch(batch, true);
         } catch (retryError) {
-          if (signal?.aborted) throw retryError;
+          if (signal?.aborted) return;
           // 重试仍失败：跳过该批并计数，继续后续批次（不整体中止；这些块不落盘，续翻可补）
           console.warn(`论文翻译批次重试仍失败，跳过该批 ${batch.length} 块:`, retryError);
           failedBatches += 1;
         }
       }
       if (translated) {
-        const batchIndexes = new Set(batch.map((block) => block.index));
+        let incomplete = false;
         for (const item of translated) {
-          if (!batchIndexes.has(item.index)) continue; // 模型多给的条目直接丢弃
           const hash = hashes.get(item.index);
-          if (!hash) continue;
-          working[String(item.index)] = { hash, text: item.text.trim() };
+          const decoded = decodePaperCitations(item.text.trim(), citations.get(item.index));
+          if (!hash || !decoded) {
+            incomplete = true; // 错误引用只挂起本段。其余译文照常保存，续翻只补缺段。
+            continue;
+          }
+          working[String(item.index)] = { hash, ...decoded };
           done += 1;
         }
+        if (incomplete) failedBatches += 1;
         await save(); // 每批落盘一次，崩溃/取消可续
         onProgress?.({ done, total });
       }
@@ -555,7 +630,7 @@ export async function translatePaper(options: {
   };
   await Promise.all(Array.from({ length: Math.min(TRANSLATE_CONCURRENCY, batches.length) }, () => runWorker()));
   if (signal?.aborted) {
-    await save();
+    if (done > skipped) await save();
     await stampTranslationRunState(paperId, "partial");
     return result(true);
   }
@@ -575,7 +650,7 @@ export async function translatePaper(options: {
       if (aux) recordAuxUsage(aux.providerId, aux.modelId, usage, "translate"); // 审计 P2-6
       translated = parseFootnoteBatchResponse(text);
     } catch (error) {
-      if (signal?.aborted) throw error; // 取消优先
+      if (signal?.aborted) break;
       console.warn("论文脚注翻译批次失败，以严格 JSON 措辞重试一次:", error);
       try {
         const { text, usage } = await generateText({
@@ -588,7 +663,7 @@ export async function translatePaper(options: {
         if (aux) recordAuxUsage(aux.providerId, aux.modelId, usage, "translate"); // 审计 P2-6（重试也耗 token）
         translated = parseFootnoteBatchResponse(text);
       } catch (retryError) {
-        if (signal?.aborted) throw retryError;
+        if (signal?.aborted) break;
         console.warn(`论文脚注翻译批次重试仍失败，跳过该批 ${batch.length} 条:`, retryError);
         failedBatches += 1;
       }
@@ -596,20 +671,30 @@ export async function translatePaper(options: {
     if (translated) {
       const batchKeys = new Set(batch.map((item) => item.fn));
       for (const item of translated) {
-        if (!batchKeys.has(item.fn)) continue; // 模型多给的条目直接丢弃
+        if (!batchKeys.delete(item.fn)) continue; // 忽略重复或额外的键
         const hash = fnHashes.get(item.fn);
         if (!hash) continue;
         working[`fn:${item.fn}`] = { hash, text: item.text.trim() };
         done += 1;
       }
+      if (batchKeys.size > 0) failedBatches += 1;
       await save(); // 每批落盘一次，崩溃/取消可续
       onProgress?.({ done, total });
     }
   }
   if (signal?.aborted) {
-    await save();
+    if (done > skipped) await save();
     await stampTranslationRunState(paperId, "partial");
     return result(true);
+  }
+
+  // 续翻全命中时也可能需要清掉旧版抄写的文献条目或刷新版本锚。
+  if (
+    !pending.length &&
+    !pendingFootnotes.length &&
+    (existing?.sourceHash !== sourceHash || Object.keys(existing.blocks).length !== skipped)
+  ) {
+    await save();
   }
 
   // 元数据（title/abstract）顺带翻译；失败不影响正文译本

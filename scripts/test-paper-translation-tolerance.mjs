@@ -2,7 +2,7 @@
 // 覆盖：单批解析失败 → 严格 JSON 措辞重试 1 次 → 仍失败跳过该批并计数、继续后续批次（不整体中止）；
 //       重试成功不计失败；被跳过的块不落盘，续翻（force=false）自动补齐。
 // 运行：node scripts/test-paper-translation-tolerance.mjs
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -23,6 +23,8 @@ globalThis.__testDataDir = dataDir;
 // 早期 FIFO 行为队列会被 worker 调度打乱，是 2026-08 测试漂移的根因）：
 // alwaysFailIfIncludes：命中文本的批次首次+重试都返回垃圾；failOnceIfIncludes：命中批次仅首次（非严格措辞）失败
 let alwaysFailIfIncludes = null;
+let citationReply = null;
+let interceptBatch = null;
 let failOnceIfIncludes = null;
 const calls = [];
 // 术语表通道：独立记录（不占批次行为开关，calls 语义不变=批次调用）
@@ -49,6 +51,10 @@ globalThis.__mockGenerateText = async ({ prompt }) => {
   }
   const jsonText = prompt.slice(prompt.indexOf("待翻译内容：") + "待翻译内容：".length).trim();
   const batch = JSON.parse(jsonText);
+  if (interceptBatch) return interceptBatch(batch);
+  if (citationReply) return { text: JSON.stringify(batch.map((b) => ({ ...b, text: citationReply(b) }))) };
+  if (prompt.includes("MISSING_BLOCK")) return { text: "[]" };
+  if (prompt.includes("DUPLICATE_BLOCK")) return { text: JSON.stringify([batch[0], batch[0]]) };
   // 脚注批次（fn 字符串键契约）与正文块批次（index 数字键）分流
   if (batch.length > 0 && typeof batch[0].fn === "string") {
     return { text: JSON.stringify(batch.map((b) => ({ fn: b.fn, text: `脚注译文${b.fn}` }))) };
@@ -58,6 +64,9 @@ globalThis.__mockGenerateText = async ({ prompt }) => {
 
 // 打桩：tauri path/fs（node fs 实现到临时目录）、模型工厂、ai.generateText
 const STUBS = {
+  "@/services/ai-usage-service": "export const recordAuxUsage = () => undefined;",
+  "@/services/paper-service": "export const listPapers = async () => [];",
+  "@/utils/fetch": 'export const fetchWithTimeout = () => { throw new Error("unexpected network"); };',
   "@/ai/providers/factory": `
     export const getUtilityModel = () => ({ providerId: "mock", modelId: "mock" });
     export const createModelInstance = () => ({});
@@ -91,7 +100,13 @@ const stubPlugin = {
 
 const outfile = join(outDir, "paper-translation-service.mjs");
 await esbuild.build({
-  entryPoints: [join(root, "packages/app/src/services/paper-translation-service.ts")],
+  stdin: {
+    contents: `export * from "@/services/paper-translation-service";
+        export { planPaperTranslation, buildPaperViewMarkdown } from "@/pages/paper-reader/paper-blocks";
+        export { parseReferencesJson, serializeReferences } from "@/services/paper-reference-service";`,
+    loader: "ts",
+    resolveDir: root,
+  },
   bundle: true,
   format: "esm",
   platform: "node", // 打桩里的 node:fs/promises 需要按 node 内置模块外部化
@@ -103,7 +118,14 @@ const { JSDOM } = await import("jsdom");
 // remark 链的 decode-named-character-reference 在模块顶层调用 document.createElement，node 下用 jsdom 垫片
 globalThis.document = new JSDOM("").window.document;
 
-const { translatePaper, loadPaperTranslation } = await import(pathToFileURL(outfile).href);
+const {
+  translatePaper,
+  loadPaperTranslation,
+  planPaperTranslation,
+  buildPaperViewMarkdown,
+  parseReferencesJson,
+  serializeReferences,
+} = await import(pathToFileURL(outfile).href);
 
 let passed = 0;
 const failures = [];
@@ -280,6 +302,254 @@ await check("脚注：fn:<id> 独立键入译本、总数含脚注、续翻幂�
   const file2 = await loadPaperTranslation("p7");
   assert(file2.blocks["fn:1"]?.text === "脚注译文1", "补翻后 fn:1 应更新");
   assert(file2.blocks["fn:2"]?.text === "脚注译文2", "fn:2 不应动");
+});
+
+const numbered = { n: 7, raw: "7. Author, A. First paper in Example Journal, 2020." };
+const authorYear = { n: null, raw: "Another author (2022). Second paper in Example Journal." };
+const bibliog = { version: 1, source: "test", count: 2, references: [authorYear, numbered] };
+const first = '<a id="ref-7"></a>';
+const second = '<a id="bib-pdf-abc123"></a>';
+const refMarkdown = [
+  "Introduction with a footnote[^x].",
+  "# References",
+  first + numbered.raw,
+  second + authorYear.raw,
+  "# Methods",
+  "Measurements were performed at room temperature.",
+  "[^x]: Footnote must still be translated.",
+].join("\n\n");
+
+await check("核实文献不进术语表、进度和翻译批次，保留脚注、文献后的正文及原序号", async () => {
+  const paperId = "refs";
+  mkdirSync(paperDir(paperId), { recursive: true });
+  writeFileSync(join(paperDir(paperId), "paper.md"), refMarkdown);
+  writeFileSync(join(paperDir(paperId), "references.json"), JSON.stringify(bibliog));
+  for (const [force, expected] of [
+    [false, 5],
+    [false, 0],
+    [true, 5],
+  ]) {
+    calls.length = glossaryCalls.length = 0;
+    const progress = [];
+    const result = await translatePaper({ paperId, markdown: refMarkdown, force, onProgress: (p) => progress.push(p) });
+    assert(result.total === 5 && result.translated === expected && result.skipped === 5 - expected, "统计不符");
+    assert(progress.every((p) => p.total === 5 && p.done <= p.total) && progress.at(-1).done === 5, "进度不符");
+    assert(![...calls, ...glossaryCalls].some((p) => p.includes("Example Journal")), "模型收到应跳过的文献");
+    assert(calls.length === (expected ? 2 : 0), "续翻不应产生请求");
+    const file = await loadPaperTranslation(paperId);
+    assert(Object.keys(file.blocks).sort().join(",") === "0,1,4,5,fn:x", "块号漂移或脚注丢失");
+    const map = new Map(Object.entries(file.blocks).map(([k, v]) => [Number(k), v.text]));
+    for (const mode of ["translated", "bilingual"]) {
+      const view = buildPaperViewMarkdown(refMarkdown, map, mode);
+      assert(view.includes(first + numbered.raw) && view.includes(second + authorYear.raw), "文献落点丢失");
+      assert(view.includes("译文5"), "漏译文献后的正文");
+    }
+  }
+});
+
+await check("旧译本只读时遮蔽已核实文献，续翻全命中时清理旧条目", async () => {
+  const paperId = "refs";
+  const path = join(paperDir(paperId), "translation-zh.json");
+  const file = JSON.parse(readFileSync(path, "utf8"));
+  file.blocks[2] = { text: "错误文献", hash: "xxx" };
+  file.blocks[3] = { text: "另一条", hash: "yyy" };
+  const original = JSON.stringify(file);
+  writeFileSync(path, original);
+  const shown = await loadPaperTranslation(paperId);
+  assert(!shown.blocks[2] && !shown.blocks[3] && shown.blocks[5], "旧译文覆盖原文");
+  assert(readFileSync(path, "utf8") === original, "阅读时不应改写磁盘");
+  calls.length = 0;
+  const resumed = await translatePaper({ paperId, markdown: refMarkdown });
+  assert(calls.length === 0 && resumed.skipped === 5, "不应重复排队");
+  assert(Object.keys(JSON.parse(readFileSync(path, "utf8")).blocks).length === 5, "续翻落盘错误");
+});
+
+await check("仅确认专用锚点、编号与唯一长文本，混合内容和歧义保持翻译", async () => {
+  const doc = (items) => JSON.stringify({ references: items });
+  const test = (md, refs) => [...planPaperTranslation(md, refs).preserved].join(",");
+  const row = first + numbered.raw;
+  const refs = doc([numbered]);
+  assert(test(row, JSON.stringify([numbered])) === "0", "裸数组兼容");
+  assert(test(row.replace("Author", "Ａｕｔｈｏｒ").replace("First", "  First"), refs) === "0", "NFKC/空格");
+  assert(test(`${row}\r\n\r\n${numbered.raw}`, refs) === "0", "未加锚点的同文段不可误跳过");
+  for (const value of [
+    null,
+    "{",
+    "{}",
+    doc([]),
+    doc([authorYear]),
+    doc([numbered, numbered]),
+    doc([numbered, { ...numbered, n: 8 }]),
+    doc([numbered, { ...numbered, raw: "different" }]),
+  ]) {
+    assert(test(row, value) === "", "误跳过不可靠文献");
+  }
+  for (const md of [
+    `${row}\n\n${row}`,
+    `${row} ![](images/a.jpg)`,
+    `${row}[^n]\n\n[^n]: footnote`,
+    row.replace("First", "[First](#ref-3)"),
+    row.replace("ref-7", "ref-8"),
+    row + first,
+    row.replace("ref-7", "bib-pdf-9"),
+    `${row}\nMethods follow.`,
+    `# ${row}`,
+    numbered.raw,
+  ]) {
+    assert(test(md, refs) === "", md);
+  }
+  assert(test(`${first}Short`, doc([{ n: 7, raw: "Short" }])) === "", "短文本不可误跳过");
+  assert(test(second + authorYear.raw, doc([authorYear])) === "0", "全无编号文献也应原样保留");
+});
+
+await check("卡片更新后保留无编号条目、顺序和文档形态", async () => {
+  for (const input of [bibliog, bibliog.references]) {
+    const { entries, wrapper } = parseReferencesJson(JSON.stringify(input));
+    assert(entries.length === 1 && entries[0].n === 7, "数字卡片入口");
+    const updated = entries.map((e) => ({ ...e, title: "updated" }));
+    const saved = JSON.parse(serializeReferences(updated, wrapper));
+    const rows = Array.isArray(saved) ? saved : saved.references;
+    assert(Array.isArray(saved) === Array.isArray(input), "外层结构改变");
+    assert(rows.length === 2 && rows[0].n === null && rows[0].raw === authorYear.raw, "丢失无编号条目");
+    assert(rows[1].title === "updated" && rows[1].n === 7, "卡片更新未写回");
+    if (!Array.isArray(saved)) assert(saved.source === "test" && saved.count === 2, "外层字段丢失");
+  }
+});
+
+await check("缺块或重复序号不可报告翻译完成", async () => {
+  for (const paperId of ["MISSING_BLOCK", "DUPLICATE_BLOCK"]) {
+    mkdirSync(paperDir(paperId), { recursive: true });
+    const result = await translatePaper({ paperId, markdown: `${paperId}\n\nSecond paragraph.` });
+    assert(result.failedBatches === 1 && result.translated === 0, "未识别批次缺口");
+  }
+});
+
+const cited = "The 7 nm coating <sup>[7](#ref-7)</sup> agrees with [Lee, 2022](#bib-pdf-ab).";
+await check("翻译保留内联链接，位置来自模型标记，链接来自源文，纯文本对齐偏移不变", async () => {
+  const paperId = "citations";
+  mkdirSync(paperDir(paperId), { recursive: true });
+  const markdown = `${cited}\n\n${first}Short.`;
+  writeFileSync(join(paperDir(paperId), "paper.md"), markdown);
+  calls.length = 0;
+  citationReply = ({ index }) => (index === 0 ? "7 nm 涂层⟦C1⟧与⟦C2⟧一致。" : "短文。");
+  try {
+    const result = await translatePaper({ paperId, markdown });
+    assert(result.failedBatches === 0 && result.translated === 2, "正常引用不应重试");
+    assert(calls[0].includes("coating ⟦C1⟧ agrees with ⟦C2⟧.") && !calls[0].includes("#ref-7"), "泄露链接");
+    const file = await loadPaperTranslation(paperId);
+    const entry = file.blocks[0];
+    assert(entry.text === "7 nm 涂层7与Lee, 2022一致。", "对齐文本混入链接语法");
+    assert(entry.citationOffsets.join(",") === "7,9", "引用偏移错误");
+    const map = new Map([
+      [0, entry.text],
+      [1, file.blocks[1].text],
+    ]);
+    const view = buildPaperViewMarkdown(markdown, map, "translated", undefined, file.blocks);
+    assert(view.includes("7 nm 涂层<sup>[7](#ref-7)</sup>与[Lee, 2022](#bib-pdf-ab)一致。"), view);
+    assert(view.includes(`${first}短文。`), "不跳过的条目仍应保存锚点");
+    const bi = buildPaperViewMarkdown(markdown, map, "bilingual", undefined, file.blocks);
+    assert(bi.includes(cited) && bi.split("#ref-7").length === 2, "双语链接重复");
+    entry.citationOffsets[0] = 300;
+    assert(buildPaperViewMarkdown(markdown, map, "translated", undefined, file.blocks).includes(cited), "坏缓存误连");
+    const old = buildPaperViewMarkdown(markdown, map, "translated");
+    assert(old.includes(entry.text) && !old.includes("](#ref-7)"), "旧译本不能由数字推测目标");
+  } finally {
+    citationReply = null;
+  }
+});
+
+await check("标记缺失、重复、乱序或带伪造链接时仅挂起出错段，续翻补齐", async () => {
+  const paperId = "bad-citations";
+  const markdown = `${cited}\n\nNormal paragraph.`;
+  mkdirSync(paperDir(paperId), { recursive: true });
+  try {
+    for (const bad of ["遗漏", "⟦C1⟧⟦C1⟧", "⟦C2⟧⟦C1⟧", "⟦C1⟧⟦C2⟧[7](#ref-42)"]) {
+      citationReply = (b) => (b.index === 0 ? bad : "其他段落");
+      const result = await translatePaper({ paperId, markdown, force: true });
+      const file = await loadPaperTranslation(paperId);
+      assert(result.failedBatches === 1 && result.translated === 1 && !file.blocks[0] && file.blocks[1], bad);
+    }
+    citationReply = () => "修正⟦C1⟧与⟦C2⟧";
+    const resumed = await translatePaper({ paperId, markdown });
+    assert(resumed.translated === 1 && resumed.skipped === 1 && resumed.failedBatches === 0, "缺段补翻失败");
+  } finally {
+    citationReply = null;
+  }
+});
+
+await check("错位的引文缓存只重翻坏段，模型在无引用段串入标记时不保存该段", async () => {
+  const paperId = "stale-link-offsets";
+  const markdown = [cited, "No references here."].join("\n\n");
+  const filePath = join(paperDir(paperId), "translation-zh.json");
+  mkdirSync(paperDir(paperId), { recursive: true });
+  writeFileSync(join(paperDir(paperId), "paper.md"), markdown);
+  try {
+    citationReply = (b) => (b.index === 0 ? "涂层⟦C1⟧和⟦C2⟧。" : "串入⟦C1⟧");
+    const first = await translatePaper({ paperId, markdown });
+    assert(first.translated === 1 && first.failedBatches === 1, "无引用段不应接受多余标记");
+    citationReply = () => "无引用。";
+    const resumed = await translatePaper({ paperId, markdown });
+    assert(resumed.translated === 1 && resumed.skipped === 1, "续翻补齐无引用段");
+    const file = JSON.parse(readFileSync(filePath, "utf8"));
+    file.blocks[0].citationOffsets = [300, 400];
+    const broken = JSON.stringify(file);
+    writeFileSync(filePath, broken);
+    const read = await loadPaperTranslation(paperId);
+    assert(!read.blocks[0] && read.blocks[1].text === "无引用。", "错误链接映射未过滤");
+    assert(readFileSync(filePath, "utf8") === broken, "只读时修改了磁盘");
+    citationReply = () => "已修复⟦C1⟧和⟦C2⟧。";
+    const fixed = await translatePaper({ paperId, markdown });
+    assert(fixed.translated === 1 && fixed.skipped === 1 && !fixed.failedBatches, "修复影响了其他段");
+    assert((await loadPaperTranslation(paperId)).blocks[0].citationOffsets[0] === 3, "缓存未更新");
+  } finally {
+    citationReply = null;
+  }
+});
+
+await check("取消等待在途批次，续翻只提交缺口，已核实文献不再排队", async () => {
+  const paperId = "cancel";
+  const markdown = [first + numbered.raw, MD30].join("\n\n");
+  mkdirSync(paperDir(paperId), { recursive: true });
+  writeFileSync(join(paperDir(paperId), "paper.md"), markdown);
+  writeFileSync(join(paperDir(paperId), "references.json"), JSON.stringify(bibliog));
+  const control = new AbortController();
+  let started = 0;
+  interceptBatch = async (batch) => {
+    started++;
+    if (batch[0].index === 13) {
+      control.abort();
+      throw new Error("cancelled");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    return { text: JSON.stringify(batch) };
+  };
+  try {
+    const run = await translatePaper({ paperId, markdown, signal: control.signal });
+    const file = await loadPaperTranslation(paperId);
+    assert(run.cancelled && started >= 2 && run.translated >= 12, "取消未等待在途请求");
+    assert(Object.keys(file.blocks).length === run.translated && !file.blocks[0] && !file.blocks[13], "快照错位");
+    interceptBatch = null;
+    const next = await translatePaper({ paperId, markdown });
+    assert(next.skipped === run.translated && next.translated + next.skipped === 30, "续翻缺口不正确");
+    const complete = await loadPaperTranslation(paperId);
+    assert(Object.keys(complete.blocks).length === 30 && !complete.blocks[0], "续翻后有缺块");
+  } finally {
+    interceptBatch = null;
+  }
+});
+
+await check("只有文献的稿件不产生翻译和术语请求，损坏的元数据不会漏译", async () => {
+  const paperId = "only-refs";
+  const markdown = first + numbered.raw;
+  mkdirSync(paperDir(paperId), { recursive: true });
+  const path = join(paperDir(paperId), "references.json");
+  writeFileSync(path, JSON.stringify(bibliog));
+  calls.length = glossaryCalls.length = 0;
+  const zero = await translatePaper({ paperId, markdown });
+  assert(!zero.total && !calls.length && !glossaryCalls.length, "空队列不应计费");
+  writeFileSync(path, "{broken");
+  const normal = await translatePaper({ paperId, markdown });
+  assert(normal.total === 1 && normal.translated === 1 && calls.length === 1, "元数据损坏导致漏译");
 });
 
 rmSync(outDir, { recursive: true, force: true });

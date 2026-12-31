@@ -40,7 +40,7 @@ export interface ReferenceEnrichment {
 /** 解析后的 references.json 文档 */
 export interface PaperReferencesDoc {
   entries: PaperReference[];
-  /** 原始文档为对象包装形态（{version, source, count, references}）时的原文档引用，写回时保留外层字段 */
+  /** 写回保留外层字段，以及未进入数字卡片的无编号条目（含早期的裸数组）。 */
   wrapper: Record<string, any> | null;
 }
 
@@ -55,7 +55,7 @@ export function parseReferencesJson(raw: string): PaperReferencesDoc | null {
     if (!Array.isArray(list)) return null;
     const valid = list.filter((e): e is PaperReference => typeof e?.n === "number" && typeof e?.raw === "string");
     if (valid.length === 0) return null;
-    return { entries: valid, wrapper: Array.isArray(parsed) ? null : parsed };
+    return { entries: valid, wrapper: Array.isArray(parsed) && list.length === valid.length ? null : parsed };
   } catch {
     return null;
   }
@@ -63,7 +63,18 @@ export function parseReferencesJson(raw: string): PaperReferencesDoc | null {
 
 /** 序列化回 references.json：包装形态保留外层字段并同步 count，裸数组原样写回 */
 export function serializeReferences(entries: PaperReference[], wrapper: Record<string, any> | null): string {
-  const doc = wrapper ? { ...wrapper, references: entries, count: entries.length } : entries;
+  // 卡片只更新数字条目的字段。保留其余记录的位置、原文和未知字段。
+  const original = Array.isArray(wrapper) ? wrapper : wrapper?.references;
+  const rows: unknown[] = [];
+  let next = 0;
+  if (Array.isArray(original)) {
+    for (const row of original) {
+      if (typeof row?.n !== "number" || typeof row?.raw !== "string") rows.push(row);
+      else if (next < entries.length) rows.push(entries[next++]);
+    }
+  }
+  rows.push(...entries.slice(next));
+  const doc = wrapper && !Array.isArray(wrapper) ? { ...wrapper, references: rows, count: rows.length } : rows;
   return JSON.stringify(doc, null, 2);
 }
 

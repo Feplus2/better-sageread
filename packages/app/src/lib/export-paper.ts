@@ -8,7 +8,8 @@
  * 标注以"文末标注节"合并（色标/★/quote/评论/前后文，复用标注导出渲染器）。
  */
 
-import { charOffsetToPoint, listBlocks, parseAnchor } from "@/pages/paper-reader/paper-anchors";
+import { charOffsetToPoint, listBlocks, parseAnchor, verifyPaperQuote } from "@/pages/paper-reader/paper-anchors";
+import { bindPaperBlocks, isRawPaperCell } from "@/pages/paper-reader/paper-block-map";
 import {
   type PaperViewMode,
   buildPaperBilingualExportMarkdown,
@@ -32,7 +33,7 @@ import { readFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { openPath } from "@tauri-apps/plugin-opener";
 import dayjs from "dayjs";
 import katex from "katex";
-import { marked } from "marked";
+import { Renderer, type Tokens, marked } from "marked";
 import { toast } from "sonner";
 import { EXPORT_ANNOTATIONS_CSS, buildAnnotationsListHtml } from "./export-annotations-html";
 import { renderAnnotationMarkdown, toSafeAnnotationFileName } from "./export-annotations-markdown";
@@ -166,6 +167,7 @@ function buildPaperExportBody(params: PaperExportParams): string {
             translationMap,
             mode as Exclude<PaperViewMode, "original">,
             footnoteMap ?? undefined,
+            params.translationFile?.blocks,
           );
   }
   const { body } = parsePaperMarkdown(viewMarkdown.replace(/\r\n?/g, "\n"));
@@ -255,7 +257,11 @@ function renderMarkdownHtml(doc: string): string {
     const blockLevel = raw.startsWith("$$") && lineBefore.trim() === "" && lineAfter.trim() === "";
     return blockLevel ? `<pre>${placeholder}</pre>` : placeholder;
   });
-  return sanitizeHtml(marked.parse(protectedDoc, { async: false }))
+  // 与阅读区区分 Markdown 表格和原始 HTML 表格。只调整当前导出，不改全局渲染器。
+  const renderer = new Renderer();
+  const renderTable = renderer.table.bind(renderer);
+  renderer.table = (token: Tokens.Table) => renderTable(token).replace("<table>", '<table data-paper-gfm="1">');
+  return sanitizeHtml(marked.parse(protectedDoc, { async: false, renderer }))
     .replace(MATH_PLACEHOLDER_BLOCK_RE, (_m, i) => mathSegments[Number(i)] ?? "")
     .replace(MATH_PLACEHOLDER_RE, (_m, i) => mathSegments[Number(i)] ?? "");
 }
@@ -331,7 +337,7 @@ function applyAnnotationsInline(bodyHtml: string, params: PaperExportParams): st
   const container = parsed.querySelector("#paper-export-root");
   if (!container) return bodyHtml;
   const blockEls = listBlocks(container);
-  const sourceBlocks = cutPaperBlocks(params.markdown);
+  const sources = bindPaperBlocks(blockEls, cutPaperBlocks(params.markdown));
   const translationBlocks = params.translationFile?.blocks ?? {};
 
   /** 收集一对待定位区间到 pending（坐标换算失败返回 false 跳过） */
@@ -366,45 +372,43 @@ function applyAnnotationsInline(bodyHtml: string, params: PaperExportParams): st
   };
 
   for (const annotation of annotations) {
-    const anchor = annotation.cfi ? parseAnchor(annotation.cfi) : null;
+    // 旧锚点可能仍指向合法但错误的块。只按原文核实，文末标注清单始终保留。
+    const anchor = verifyPaperQuote(
+      annotation.cfi ? parseAnchor(annotation.cfi) : null,
+      annotation.text,
+      blockEls.length,
+      (b) => sources[b]?.sourceText ?? (isRawPaperCell(blockEls[b]) ? (blockEls[b].textContent ?? "") : ""),
+    );
     if (!anchor) continue;
     const styleClass = MARK_STYLE_CLASS[annotation.style ?? "highlight"];
     const colorHex = annotation.color ? HIGHLIGHT_COLOR_HEX[annotation.color] : HIGHLIGHT_COLOR_HEX.yellow;
     for (const segment of anchor.segments) {
       const blockEl = blockEls[segment.b];
-      const sourceBlock = sourceBlocks[segment.b];
-      if (!blockEl || !sourceBlock) continue;
+      const sourceBlock = sources[segment.b];
+      if (!blockEl) continue;
       try {
-        // 英文侧内联（原文/对照；译文模式仅当该块仍是英文时做回退）
-        if (params.mode !== "translated") {
+        if (!sourceBlock) {
+          if (isRawPaperCell(blockEl)) {
+            collect(blockEl, blockEl.textContent ?? "", segment.s, segment.e, { styleClass, colorHex, mirror: false });
+          }
+          continue;
+        }
+        const translatedText = params.translationMap?.get(sourceBlock.index);
+        if (params.mode !== "translated" || !translatedText?.trim()) {
           collect(blockEl, sourceBlock.sourceText, segment.s, segment.e, { styleClass, colorHex, mirror: false });
         }
-        // 中文侧（译文/对照镜像）：句词对齐把英文锚点映射为中文区间
-        const translation = translationBlocks[String(segment.b)];
-        if (params.mode !== "original" && translation) {
-          const tgtEl = params.mode === "translated" ? blockEl : translationDivOf(blockEl);
-          const tgtRanges =
-            translation.align && translation.align.length > 0
-              ? mapSrcRangeToTgt(translation.align, segment.s, segment.e, translation.alignW)
-              : null;
-          let mirrored = false;
-          if (tgtEl && tgtRanges) {
-            for (const range of tgtRanges) {
-              mirrored =
-                collect(tgtEl, translation.text, range.ts, range.te, {
-                  styleClass,
-                  colorHex,
-                  mirror: params.mode === "bilingual",
-                }) || mirrored;
-            }
-          }
-          // 译文模式回退：无对齐/映射失败且块仍是英文原文（未翻译块）时直接英文映射
-          if (params.mode === "translated" && !mirrored) {
-            collect(blockEl, sourceBlock.sourceText, segment.s, segment.e, { styleClass, colorHex, mirror: false });
-          }
-        } else if (params.mode === "translated") {
-          // 无译本块（未翻译）：块仍是英文，直接映射
-          collect(blockEl, sourceBlock.sourceText, segment.s, segment.e, { styleClass, colorHex, mirror: false });
+        // 在已替换的译文块上，只有当前译文的对齐表才能定位。不能把原文偏移直接套给译文。
+        const translation = translationBlocks[String(sourceBlock.index)];
+        if (params.mode === "original" || !translation?.align?.length || translation.text !== translatedText) continue;
+        const tgtEl = params.mode === "translated" ? blockEl : translationDivOf(blockEl);
+        if (!tgtEl) continue;
+        const tgtRanges = mapSrcRangeToTgt(translation.align, segment.s, segment.e, translation.alignW);
+        for (const range of tgtRanges ?? []) {
+          collect(tgtEl, translation.text, range.ts, range.te, {
+            styleClass,
+            colorHex,
+            mirror: params.mode === "bilingual",
+          });
         }
       } catch (error) {
         console.warn("导出论文：标注内联映射失败，已跳过:", error);

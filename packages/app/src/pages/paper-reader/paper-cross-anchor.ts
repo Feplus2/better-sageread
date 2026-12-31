@@ -222,6 +222,8 @@ export interface MathNormSpan {
   origEnd: number;
   /** 归一文本中占位符位置 */
   normStart: number;
+  /** GFM 脚注序号仅在 DOM 中存在，归一后宽度为零。 */
+  footnote?: true;
 }
 
 /** 归一结果：归一文本 + 各数学段的坐标对照（spans 按文档顺序递增） */
@@ -281,7 +283,16 @@ export function normalizeLiveElement(el: Element, excludeSelector?: string): Mat
         // ELEMENT_NODE
         const cel = child as Element;
         if (excludeSelector && cel.matches(excludeSelector)) continue;
-        if (cel.classList.contains("katex") || cel.classList.contains("katex-error")) {
+        if (cel.hasAttribute("data-footnote-ref")) {
+          const text = cel.textContent ?? "";
+          spans.push({
+            origStart: raw.length,
+            origEnd: raw.length + text.length,
+            normStart: out.length,
+            footnote: true,
+          });
+          raw += text;
+        } else if (cel.classList.contains("katex") || cel.classList.contains("katex-error")) {
           const text = cel.textContent ?? "";
           spans.push({ origStart: raw.length, origEnd: raw.length + text.length, normStart: out.length });
           out += MATH_PLACEHOLDER;
@@ -302,24 +313,25 @@ export function normalizeMathOffset(norm: MathNormalized, offset: number): numbe
   for (const span of norm.spans) {
     if (offset <= span.origStart) break;
     if (offset < span.origEnd) return span.normStart;
-    n -= span.origEnd - span.origStart - 1;
+    n -= span.origEnd - span.origStart - (span.footnote ? 0 : 1);
   }
   return n;
 }
 
 /** 归一坐标 → 原坐标（输入为词边界，不会落在占位符上；每个前方数学段补偿其原长与占位符之差） */
-export function denormalizeMathOffset(norm: MathNormalized, offset: number): number {
+export function denormalizeMathOffset(norm: MathNormalized, offset: number, start = false): number {
   let orig = offset;
   for (const span of norm.spans) {
-    if (offset <= span.normStart) break;
-    orig += span.origEnd - span.origStart - 1;
+    // 恰在脚注边界的词，起点取序号之后，终点取序号之前。
+    if (offset < span.normStart || (offset === span.normStart && !(start && span.footnote))) break;
+    orig += span.origEnd - span.origStart - (span.footnote ? 0 : 1);
   }
   return orig;
 }
 
 /**
  * 公式感知的区间换算：A 侧原坐标 [s, e) → B 侧原坐标。
- * 两侧各自归一（数学段 → 占位符）后 token 序列一致，走词 token 下标对应；
+ * 公式和脚注归一后文本完全一致时保留原区间，否则按词 token 下标对应。
  * 命中区间的归一坐标再换算回 B 侧原坐标。无公式时退化为 mapOffsetsViaTokens（恒等语义）。
  * token 数不等（一侧公式未渲染/链接重排）或无 token 命中返回 null（调用方走既有降级链）。
  */
@@ -332,9 +344,38 @@ export function mapOffsetsMathAware(
   const ns = normalizeMathOffset(a, s);
   const ne = normalizeMathOffset(a, e);
   if (ns >= ne) return null;
-  const mapped = mapOffsetsViaTokens(a.text, b.text, ns, ne);
+  // 归一后逐字相等时直接换算边界。按词吸附会吞掉首尾的公式、脚注旁的字和句末标点。
+  const exact =
+    (a.spans.length > 0 || b.spans.length > 0) &&
+    a.text === b.text &&
+    !a.spans.some(
+      ({ origStart, origEnd, footnote }) =>
+        !footnote && ((s > origStart && s < origEnd) || (e > origStart && e < origEnd)),
+    );
+  const mapped = exact ? { start: ns, end: ne } : mapOffsetsViaTokens(a.text, b.text, ns, ne);
   if (!mapped) return null;
-  return { start: denormalizeMathOffset(b, mapped.start), end: denormalizeMathOffset(b, mapped.end) };
+  return { start: denormalizeMathOffset(b, mapped.start, true), end: denormalizeMathOffset(b, mapped.end) };
+}
+
+/**
+ * 按真实 DOM 偏移保存摘录。完整公式取源文的 LaTeX，避免 KaTeX 的可见文本、
+ * MathML 和 annotation 混为重复内容。局部公式或结构不一致时不猜写源码。
+ */
+export function paperSourceQuote(source: MathNormalized, live: MathNormalized, start: number, end: number): string {
+  const raw = live.raw.slice(start, end);
+  if (!source.spans.length || source.text !== live.text) return raw;
+  let cursor = start;
+  let quote = "";
+  let i = 0;
+  for (const span of live.spans) {
+    if (span.footnote) continue;
+    const formula = source.spans[i++];
+    if (span.origEnd <= start || span.origStart >= end) continue;
+    if (!formula || formula.normStart !== span.normStart || span.origStart < start || span.origEnd > end) return raw;
+    quote += live.raw.slice(cursor, span.origStart) + source.raw.slice(formula.origStart, formula.origEnd);
+    cursor = span.origEnd;
+  }
+  return quote + live.raw.slice(cursor, end);
 }
 
 /**

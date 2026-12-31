@@ -231,7 +231,7 @@ export async function alignPaperTranslation(options: {
     failed: 0,
   });
 
-  const file = await loadPaperTranslation(paperId);
+  const file = await loadPaperTranslation(paperId, markdown);
   if (!file) {
     return {
       status: "skipped",

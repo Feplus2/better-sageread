@@ -144,6 +144,14 @@ export { __setCapability } from "./stub-llama-store.mjs";
 const stubPlugin = {
   name: "paper-stubs",
   setup(build) {
+    // 生产用 Tauri HTTP。Node 仅允许访问本测试在回环地址创建的嵌入服务。
+    build.onResolve({ filter: /^@tauri-apps\/plugin-http$/ }, () => ({ path: "mock-http", namespace: "test" }));
+    build.onLoad({ filter: /^mock-http$/, namespace: "test" }, () => ({
+      contents: `export function fetch(url, options) {
+        if (url !== globalThis.__EMBED_URL__) throw new Error("unexpected network");
+        return globalThis.fetch(url, options);
+      }`,
+    }));
     build.onResolve({ filter: /^\.\/paper-translation-service$/ }, () => ({
       path: join(stubDir, "stub-translation-service.mjs"),
     }));
@@ -236,20 +244,20 @@ const index0 = Object.keys(seeded)[0];
 const index1 = Object.keys(seeded)[1];
 const first = await alignPaperTranslation({ paperId: "p", markdown });
 
-check("全链路：句词两级 status=done 且各算 2 块", () => {
+await check("全链路：句词两级 status=done 且各算 2 块", () => {
   assert(first.status === "done", `status: ${first.status}`);
   assert(first.computed === 2 && first.reused === 0, `句级: ${JSON.stringify(first)}`);
   assert(first.words.status === "done" && first.words.computed === 2, `词级: ${JSON.stringify(first.words)}`);
 });
 
-check("全链路：句对齐写回（内容精确）", () => {
+await check("全链路：句对齐写回（内容精确）", () => {
   const entry = __getFile().blocks[index0];
   const got = entry.align.map((p) => `${p.ss},${p.se}->${p.ts},${p.te}`);
   assert(JSON.stringify(got) === JSON.stringify(["0,20->0,7", "21,33->7,11"]), `align: ${JSON.stringify(entry.align)}`);
   assert(entry.alignHash, "alignHash 应写入");
 });
 
-check("全链路：词对齐写回（划词内容精确到词/字）", () => {
+await check("全链路：词对齐写回（划词内容精确到词/字）", () => {
   const file = __getFile();
   const entry = file.blocks[index0];
   const srcText = para1;
@@ -265,7 +273,7 @@ check("全链路：词对齐写回（划词内容精确到词/字）", () => {
 resetRequests();
 const second = await alignPaperTranslation({ paperId: "p", markdown });
 
-check("幂等：二次运行句词全复用且零 embed 请求", () => {
+await check("幂等：二次运行句词全复用且零 embed 请求", () => {
   assert(second.computed === 0 && second.reused === 2, `句级: ${JSON.stringify(second)}`);
   assert(second.words.computed === 0 && second.words.reused === 2, `词级: ${JSON.stringify(second.words)}`);
   assert(reqCount === 0, `不应发起 embed 请求，实际 ${reqCount} 次`);
@@ -276,7 +284,7 @@ check("幂等：二次运行句词全复用且零 embed 请求", () => {
 resetRequests();
 const forced = await alignPaperTranslation({ paperId: "p", markdown, force: true });
 
-check("force：句词两级全部重算", () => {
+await check("force：句词两级全部重算", () => {
   assert(forced.computed === 2 && forced.reused === 0, `句级: ${JSON.stringify(forced)}`);
   assert(forced.words.computed === 2 && forced.words.reused === 0, `词级: ${JSON.stringify(forced.words)}`);
   assert(reqCount === 11, `句 1 片 + 词 10 片共 11 次请求（615 token / 64 条每片），实际 ${reqCount}`);
@@ -289,7 +297,7 @@ resetRequests();
 failSet.add(2).add(3).add(4); // 句级第 1 片放行，词级前 3 片全挂（两块均沾片→均失败）
 const degraded = await alignPaperTranslation({ paperId: "p", markdown });
 
-check("降级：词级 embed 全挂 → 句级 done、词级 partial 且不落 alignW", () => {
+await check("降级：词级 embed 全挂 → 句级 done、词级 partial 且不落 alignW", () => {
   assert(degraded.status === "done" && degraded.computed === 2, `句级: ${JSON.stringify(degraded)}`);
   assert(degraded.words.status === "partial" && degraded.words.failed === 2, `词级: ${JSON.stringify(degraded.words)}`);
   const file = __getFile();
@@ -303,7 +311,7 @@ check("降级：词级 embed 全挂 → 句级 done、词级 partial 且不落 a
 resetRequests();
 const retried = await alignPaperTranslation({ paperId: "p", markdown });
 
-check("降级恢复：句级复用、词级补齐", () => {
+await check("降级恢复：句级复用、词级补齐", () => {
   assert(retried.computed === 0 && retried.reused === 2, `句级复用: ${JSON.stringify(retried)}`);
   assert(retried.words.computed === 2 && retried.words.status === "done", `词级补齐: ${JSON.stringify(retried.words)}`);
   assert(__getFile().alignWStatus === "done", "alignWStatus 回到 done");
@@ -316,7 +324,7 @@ resetRequests();
 failSet.add(3); // 全局第 3 次请求 = 词级第 2 片（句级 1 片 + 词级片 1/2/3）
 const isolated = await alignPaperTranslation({ paperId: "p", markdown });
 
-check("分片隔离：单片失败仅牵连该片覆盖的块", () => {
+await check("分片隔离：单片失败仅牵连该片覆盖的块", () => {
   assert(isolated.words.status === "partial", `词级: ${JSON.stringify(isolated.words)}`);
   assert(isolated.words.computed === 1 && isolated.words.failed === 1, `词级: ${JSON.stringify(isolated.words)}`);
   const file = __getFile();
@@ -328,7 +336,7 @@ check("分片隔离：单片失败仅牵连该片覆盖的块", () => {
 resetRequests();
 const healed = await alignPaperTranslation({ paperId: "p", markdown });
 
-check("分片恢复：失败块补齐、成功块复用", () => {
+await check("分片恢复：失败块补齐、成功块复用", () => {
   assert(healed.words.computed === 1 && healed.words.reused === 1, `词级: ${JSON.stringify(healed.words)}`);
   assert(healed.words.status === "done", `词级: ${JSON.stringify(healed.words)}`);
 });
@@ -340,7 +348,7 @@ resetRequests();
 batchCap = 10;
 const adapted = await alignPaperTranslation({ paperId: "p", markdown });
 
-check("自适应分批：供应商限 10 条时句词两级全部完成", () => {
+await check("自适应分批：供应商限 10 条时句词两级全部完成", () => {
   assert(adapted.status === "done" && adapted.computed === 2, `句级: ${JSON.stringify(adapted)}`);
   assert(adapted.words.status === "done" && adapted.words.computed === 2, `词级: ${JSON.stringify(adapted.words)}`);
   assert(__getFile().alignWStatus === "done", "alignWStatus 应为 done");
@@ -354,7 +362,7 @@ resetRequests();
 __setCapability(false);
 const skipped = await alignPaperTranslation({ paperId: "p", markdown });
 
-check("无嵌入能力：skipped + 原因 + 零请求（翻译本体不受影响）", () => {
+await check("无嵌入能力：skipped + 原因 + 零请求（翻译本体不受影响）", () => {
   assert(skipped.status === "skipped" && skipped.reason === "no-vector-capability", JSON.stringify(skipped));
   assert(skipped.words.status === "skipped", `词级: ${JSON.stringify(skipped.words)}`);
   assert(reqCount === 0, `不应发起 embed 请求，实际 ${reqCount}`);
@@ -366,7 +374,7 @@ __setCapability(true);
 
 const info = await inspectPaperAlignment(markdown, __getFile());
 
-check("inspectPaperAlignment：句/词覆盖统计", () => {
+await check("inspectPaperAlignment：句/词覆盖统计", () => {
   // 上一用例跳过了对齐（无嵌入能力），此处应为 0/2
   assert(info && info.total === 2 && info.aligned === 0 && info.alignedW === 0, JSON.stringify(info));
 });
@@ -375,7 +383,7 @@ resetRequests();
 await alignPaperTranslation({ paperId: "p", markdown });
 const info2 = await inspectPaperAlignment(markdown, __getFile());
 
-check("inspectPaperAlignment：对齐完成后 2/2", () => {
+await check("inspectPaperAlignment：对齐完成后 2/2", () => {
   assert(info2 && info2.total === 2 && info2.aligned === 2 && info2.alignedW === 2, JSON.stringify(info2));
 });
 
@@ -385,7 +393,7 @@ globalThis.__ZH_STUB_FAKE_JIEBA__ = true;
 resetRequests();
 await seedFile();
 const jiebaRes = await alignPaperTranslation({ paperId: "p", markdown });
-check("jieba 分词：alignW 中文区间按注入分词成词（非单字）", () => {
+await check("jieba 分词：alignW 中文区间按注入分词成词（非单字）", () => {
   assert(jiebaRes.words.status === "done", `词级: ${JSON.stringify(jiebaRes.words)}`);
   const entry = __getFile().blocks[index0];
   const tgtTexts = entry.alignW.map((p) => zh1.slice(p.ts, p.te));
@@ -408,7 +416,7 @@ const mdUnsolvable = srcUnsolvable;
   __setFile({ version: 1, lang: "zh", updatedAt: new Date().toISOString(), blocks });
   resetRequests();
   const res = await alignPaperTranslation({ paperId: "p", markdown: mdUnsolvable });
-  check("DP 无解兜底：整块单对（low）而不是空表", () => {
+  await check("DP 无解兜底：整块单对（low）而不是空表", () => {
     assert(res.status === "done", `status: ${res.status}`);
     const entry = __getFile().blocks["0"];
     assert(Array.isArray(entry.align) && entry.align.length === 1, `align: ${JSON.stringify(entry.align)}`);

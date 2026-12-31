@@ -1,7 +1,7 @@
 /**
  * 论文源文本切块器（翻译管线地基）+ 译文/对照视图源文本重建。
  *
- * 切块规则与渲染器 listBlocks（paper-anchors.ts）的 DOM 块枚举严格一一对应：
+ * 源块序号用于翻译与对齐。页面批注使用 listBlocks 的 DOM 序号，由 bindPaperBlocks 对应。
  *   段落 → p、ATX/Setext 标题 → h1-h6、列表项 → li（嵌套列表归入最外层 li）、
  *   引用块 → blockquote（其内段落归入）、表格 → 逐单元格 td/th（首行 th，DOM 顺序）。
  *   $$ 公式与代码块渲染为 pre/div（不在 listBlocks 选择器内），不占用块序号；
@@ -9,7 +9,7 @@
  * sourceText 为 DOM textContent 等口径的纯文本（行内公式保留 $...$，图片/硬换行无文本贡献），
  * 与锚点偏移处于同一文本空间；一致性测试见 scripts/test-paper-blocks-consistency.mjs。
  *
- * 已知例外（fixture 与契约产物均不出现，出现时按不可翻译处理并可能破坏块对齐）：原始 HTML 块。
+ * 原始 HTML 表格不进入翻译源块，页面仍保留可标注的单元格。Markdown 表格逐格翻译。
  * 脚注定义（[^id]: …，P1 起契约产物可含）：mdast footnoteDefinition 不占块序号，
  *   翻译经 fn:<id> 独立键（extractPaperFootnotes / paper-translation-service），
  *   视图重建在 collectEdits 里按 identifier 查表，不挤占正文块序号。
@@ -20,6 +20,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { CITATION_TARGET, type SourceCitation, renderPaperCitations } from "./paper-citations";
 import { MATH_SEGMENT_RE } from "./paper-cross-anchor";
 import { splitPaperMarkdown } from "./paper-metadata";
 
@@ -38,11 +39,13 @@ export type PaperBlockKind =
   | "image";
 
 export interface PaperBlock {
-  /** 块序号（与 listBlocks 枚举顺序一致） */
+  /** 翻译源块序号（不含原始 HTML 表格） */
   index: number;
   kind: PaperBlockKind;
   /** DOM textContent 等口径的块文本（行内公式保留 $...$） */
   sourceText: string;
+  /** GFM 渲染时才插入的脚注序号，不改变旧译本、对齐与正文的纯文本坐标。 */
+  footnoteRefs?: { at: number; label: string }[];
   /** 图片独占段、空块等为 false（不占翻译批次，但仍占块序号） */
   translatable: boolean;
 }
@@ -54,6 +57,7 @@ interface MdNode {
   type: string;
   value?: string;
   depth?: number;
+  url?: string;
   /** footnoteDefinition 的归一化标识符（GFM 脚注） */
   identifier?: string;
   children?: MdNode[];
@@ -70,7 +74,7 @@ function splitBody(markdown: string): { head: string; body: string } {
 }
 
 /** mdast → DOM textContent 等口径纯文本：图片/原始 HTML 无文本贡献，硬换行与源内换行一样是 "\n" 文本节点，行内/行间公式保留 $ 定界 */
-function extractText(node: MdNode): string {
+function extractText(node: MdNode, note?: (id: string, at: number) => void, start = 0): string {
   switch (node.type) {
     case "text":
     case "inlineCode":
@@ -82,30 +86,50 @@ function extractText(node: MdNode): string {
     case "break":
       // react-markdown 渲染 <br> 后紧跟一个 "\n" 文本节点（textContent 口径包含它）
       return "\n";
+    case "footnoteReference":
+      if (node.identifier) note?.(node.identifier, start);
+      return "";
     case "image":
     case "imageReference":
     case "html":
       return "";
     default:
-      return (node.children ?? []).map(extractText).join("");
+      return (node.children ?? []).reduce((text, child) => text + extractText(child, note, start + text.length), "");
   }
 }
 
-/** 枚举正文顶层节点，产出与 listBlocks 一一对应的块序列 */
-function collectBlocks(children: MdNode[]): PaperBlock[] {
+/** 枚举正文顶层节点，产出按源顺序排列的翻译块序列 */
+function collectBlocks(
+  children: MdNode[],
+  onBlock?: (index: number, node: MdNode, text: string) => void,
+): PaperBlock[] {
   const blocks: PaperBlock[] = [];
-  const push = (kind: PaperBlockKind, sourceText: string, translatable: boolean) => {
-    blocks.push({ index: blocks.length, kind, sourceText, translatable });
+  const footnoteNumbers = new Map<string, string>();
+  const push = (node: MdNode, kind: PaperBlockKind) => {
+    const footnoteRefs: NonNullable<PaperBlock["footnoteRefs"]> = [];
+    const sourceText = extractText(node, (id, at) => {
+      // GFM 按首次引用顺序编号，重复引用沿用同一个序号。
+      const label = footnoteNumbers.get(id) ?? String(footnoteNumbers.size + 1);
+      footnoteNumbers.set(id, label);
+      footnoteRefs.push({ at, label });
+    });
+    onBlock?.(blocks.length, node, sourceText);
+    const block: PaperBlock = {
+      index: blocks.length,
+      kind,
+      sourceText,
+      translatable: kind !== "image" && !!sourceText.trim(),
+    };
+    if (footnoteRefs.length) block.footnoteRefs = footnoteRefs;
+    blocks.push(block);
   };
   for (const node of children) {
     switch (node.type) {
       case "heading": {
-        const text = extractText(node);
-        push(`h${node.depth ?? 1}` as PaperBlockKind, text, text.trim().length > 0);
+        push(node, `h${node.depth ?? 1}` as PaperBlockKind);
         break;
       }
       case "paragraph": {
-        const text = extractText(node);
         const imageOnly = (node.children ?? []).every(
           (child) =>
             child.type === "image" ||
@@ -113,25 +137,22 @@ function collectBlocks(children: MdNode[]): PaperBlock[] {
             child.type === "break" ||
             (child.type === "text" && !(child.value ?? "").trim()),
         );
-        push(imageOnly ? "image" : "p", text, !imageOnly && text.trim().length > 0);
+        push(node, imageOnly ? "image" : "p");
         break;
       }
       case "list":
         for (const item of node.children ?? []) {
-          const text = extractText(item);
-          push("li", text, text.trim().length > 0);
+          push(item, "li");
         }
         break;
       case "blockquote": {
-        const text = extractText(node);
-        push("blockquote", text, text.trim().length > 0);
+        push(node, "blockquote");
         break;
       }
       case "table":
         (node.children ?? []).forEach((row, rowIndex) => {
           for (const cell of row.children ?? []) {
-            const text = extractText(cell);
-            push(rowIndex === 0 ? "th" : "td", text, text.trim().length > 0);
+            push(cell, rowIndex === 0 ? "th" : "td");
           }
         });
         break;
@@ -143,11 +164,91 @@ function collectBlocks(children: MdNode[]): PaperBlock[] {
   return blocks;
 }
 
-/** 把 paper.md 切成与渲染器块枚举一一对应的源文本块 */
+/** 把 paper.md 切成保持旧译本序号的源文本块 */
 export function cutPaperBlocks(markdown: string): PaperBlock[] {
   const { body } = splitBody(markdown);
   const tree = parser.parse(body) as unknown as MdNode;
   return collectBlocks(tree.children ?? []);
+}
+
+/** 同 extractText 的坐标。只接受 Markdown 中有明确文献目标的链接。 */
+function sourceCitations(node: MdNode): SourceCitation[] {
+  const links: SourceCitation[] = [];
+  let cursor = 0;
+  let superscript = false;
+  const visit = (part: MdNode) => {
+    if (part.type === "html") {
+      if (part.value === "<sup>") superscript = true;
+      if (part.value === "</sup>") superscript = false;
+      return;
+    }
+    if (part.type === "link" && part.url && CITATION_TARGET.test(part.url)) {
+      const label = extractText(part);
+      if (label) links.push({ start: cursor, label, target: part.url, superscript });
+      cursor += label.length;
+    } else if (part.children) {
+      for (const child of part.children) visit(child);
+    } else {
+      cursor += extractText(part).length;
+    }
+  };
+  visit(node);
+  return links;
+}
+
+const refText = (text: string) => text.normalize("NFKC").replace(/\s+/g, " ").trim();
+const REF_START = /^<a id="(ref-(\d+)|bib-pdf-[\w.-]+)"><\/a>/;
+
+function referenceRows(raw?: string | null): unknown[] {
+  if (!raw) return [];
+  try {
+    const doc = JSON.parse(raw);
+    const rows = Array.isArray(doc) ? doc : doc?.references;
+    return Array.isArray(rows) ? rows : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 只保留原文与编号均可核实的独立文献段。标题之后仍可能有正文，不按章节截断。 */
+export function planPaperTranslation(markdown: string, referencesJson?: string | null) {
+  const preserved = new Set<number>();
+  const citations = new Map<number, SourceCitation[]>();
+  const rows = referenceRows(referencesJson);
+  const byText = new Map<string, number | null | undefined>();
+  const numbers = new Set<number>();
+  const duplicates = new Set<number>();
+  for (const row of rows) {
+    if (!row || typeof row !== "object" || !("n" in row) || !("raw" in row)) continue;
+    const { n, raw } = row;
+    if (typeof n === "number" && Number.isSafeInteger(n) && n > 0) {
+      if (numbers.has(n)) duplicates.add(n);
+      numbers.add(n);
+    } else if (n !== null) continue;
+    if (typeof raw !== "string") continue;
+    const key = refText(raw);
+    if (key.length >= 20) byText.set(key, byText.has(key) ? undefined : n);
+  }
+
+  const { body } = splitBody(markdown);
+  const anchors = new Map<string, number>();
+  for (const match of body.matchAll(/<a id="(ref-\d+|bib-pdf-[\w.-]+)">/g)) {
+    anchors.set(match[1], (anchors.get(match[1]) ?? 0) + 1);
+  }
+  const tree = parser.parse(body) as unknown as MdNode;
+  const blocks = collectBlocks(tree.children ?? [], (index, node, text) => {
+    const links = sourceCitations(node);
+    if (links.length) citations.set(index, links);
+    if (node.type !== "paragraph" || node.children?.[0]?.type !== "html") return;
+    const raw = body.slice(node.position?.start.offset, node.position?.end.offset);
+    const anchor = REF_START.exec(raw);
+    if (!anchor || anchors.get(anchor[1]) !== 1) return;
+    if (/<a\b|!\[|<table\b|\[\^|\]\(#/i.test(raw.slice(anchor[0].length))) return;
+    const n = byText.get(refText(text));
+    if (n === undefined || (n !== null && duplicates.has(n))) return;
+    if (anchor[2] ? n === Number(anchor[2]) : n === null) preserved.add(index);
+  });
+  return { blocks, preserved, citations };
 }
 
 // ─── 脚注提取（翻译管线用；脚注不占块序号，以 fn:<id> 独立键入译本） ───
@@ -190,7 +291,7 @@ export interface PaperFigureItem {
   caption: string;
   /** 图片相对路径（images/xxx.jpg），文档顺序 */
   images: string[];
-  /** 图注所在块索引（listBlocks 口径；无图注时 = 首张图片所在块） */
+  /** 图注所在块索引（翻译源块口径；无图注时 = 首张图片所在块） */
   blockIndex: number;
   /** 跳转用 quote（图注首部 80 字符；无图注为空串） */
   quote: string;
@@ -232,7 +333,7 @@ function nextIsTable(children: MdNode[], index: number, body: string): boolean {
 }
 
 /**
- * 提取论文中的图/表条目（与 collectBlocks 同一顶层遍历，块索引与 listBlocks 严格一致，须同步维护）。
+ * 提取论文中的图/表条目（与 collectBlocks 同一顶层遍历，块索引与 cutPaperBlocks 保持一致，须同步维护）。
  * 分组规则（对齐 MinerU VLM/pipeline 产物）：
  *   图片段连续积累为 pending 组；遇到带图注的段落（图注段落自身含图或与 pending 相邻）合组为编号图；
  *   表注段落后跟 <table> 块才算表；无图注的图组在遇标题/普通段落/文末时结算为"未编号图 N"。
@@ -356,10 +457,13 @@ function offsetOf(point: { offset?: number } | undefined, node: MdNode): number 
 function contentSpan(node: MdNode): { start: number; end: number } | null {
   const children = node.children ?? [];
   if (children.length === 0) return null;
-  return {
-    start: offsetOf(children[0].position?.start, children[0]),
-    end: offsetOf(children.at(-1)?.position?.end, node),
-  };
+  // GFM 自动链接偶尔生成没有 position 的合成文本节点。段落可安全使用完整范围，
+  // 标题、表格等有语法边界的节点则保留原文，避免覆盖相邻块。
+  const start = children[0].position?.start?.offset;
+  const end = children.at(-1)?.position?.end?.offset;
+  if (start != null && end != null) return { start, end };
+  if (node.type !== "paragraph") return null;
+  return { start: offsetOf(node.position?.start, node), end: offsetOf(node.position?.end, node) };
 }
 
 const oneLine = (text: string) => text.replace(/\s*\n\s*/g, " ").trim();
@@ -413,6 +517,27 @@ const IMAGE_REF_RE = /!\[[^\]]*\]\([^)]*\)/g;
 /** 图片引用 token 中的 URL：判断译文是否已保留该图时按 URL 比对（容忍模型改写 alt 文本） */
 const imageRefUrl = (token: string): string | null => /^!\[[^\]]*\]\(([^)\s"]+)/.exec(token)?.[1] ?? null;
 
+// 补回脚注、图片时，比例估出的插入点可能正落在另一条 Markdown 链接或公式中。
+// 文内引用已按来源逐个校验，优先保持引用与待补标记在原文中的先后次序。
+const CITATION_TOKEN = /(?:<sup>)?\[(?:\\.|[^\]\\\n])+\]\((#(?:ref-\d+|bib-pdf-[\w.-]+))\)(?:<\/sup>)?/g;
+function inlineBoundary(source: string, start: number, text: string, at: number): number {
+  const original = [...source.matchAll(CITATION_TOKEN)];
+  const links = [...text.matchAll(CITATION_TOKEN)];
+  if (links.length === original.length && links.every((link, i) => link[1] === original[i][1])) {
+    for (const [i, link] of links.entries()) {
+      at = original[i].index < start ? Math.max(at, link.index + link[0].length) : Math.min(at, link.index);
+    }
+  }
+  for (const re of [CITATION_TOKEN, IMAGE_REF_RE, FOOTNOTE_REF_RE, MATH_SEGMENT_RE]) {
+    for (const token of text.matchAll(re)) {
+      const end = token.index + token[0].length;
+      if (at > token.index && at < end) at = at - token.index < end - at ? token.index : end;
+    }
+  }
+  if (at > 0 && /[\uD800-\uDBFF]/.test(text[at - 1])) at++;
+  return at;
+}
+
 /**
  * 译文图片引用补回：MinerU 常把图片与图注放同一段落块（A\n![](images/x.jpg)\nFig. 1. …），
  * 模型整块翻译后可能丢失 ![](...) 引用，导致译文模式图片消失。
@@ -432,7 +557,7 @@ export function restoreImageRefs(sourceMarkdown: string, translated: string): st
   const stripRefs = (text: string) => text.replace(IMAGE_REF_RE, "").trim();
   const head: string[] = [];
   const tail: string[] = [];
-  const middle: { token: string; at: number }[] = [];
+  const middle: { token: string; at: number; start: number }[] = [];
   for (const { token, start } of missing) {
     const before = stripRefs(sourceMarkdown.slice(0, start));
     const after = stripRefs(sourceMarkdown.slice(start + token.length));
@@ -442,13 +567,13 @@ export function restoreImageRefs(sourceMarkdown: string, translated: string): st
       tail.push(token);
     } else {
       const at = Math.min(translated.length, Math.round((start / sourceMarkdown.length) * translated.length));
-      middle.push({ token, at });
+      middle.push({ token, at, start });
     }
   }
 
   let result = translated;
   // 居中图片：坐标基于原译文，从后往前插入（先入者坐标更大，不影响后入者），贴到最近的空白之后
-  for (const { token, at } of [...middle].sort((a, b) => b.at - a.at)) {
+  for (const { token, at, start } of [...middle].sort((a, b) => b.at - a.at)) {
     let insertAt = -1;
     for (let i = at; i < result.length; i += 1) {
       if (/\s/.test(result[i])) {
@@ -463,6 +588,9 @@ export function restoreImageRefs(sourceMarkdown: string, translated: string): st
           break;
         }
       }
+    }
+    if (insertAt !== -1 || result.includes("](#")) {
+      insertAt = inlineBoundary(sourceMarkdown, start, result, insertAt === -1 ? at : insertAt);
     }
     result = insertAt === -1 ? `${result}\n${token}` : `${result.slice(0, insertAt)}${token} ${result.slice(insertAt)}`;
   }
@@ -483,8 +611,12 @@ const FOOTNOTE_REF_RE = /\[\^([^\]\n]+)\](?!:)/g;
  */
 export function restoreFootnoteRefs(sourceMarkdown: string, translated: string): string {
   const missing: { token: string; start: number }[] = [];
+  const present = new Map<string, number>();
+  for (const [token] of translated.matchAll(FOOTNOTE_REF_RE)) present.set(token, (present.get(token) ?? 0) + 1);
   for (const match of sourceMarkdown.matchAll(FOOTNOTE_REF_RE)) {
-    if (!translated.includes(match[0])) missing.push({ token: match[0], start: match.index });
+    const count = present.get(match[0]) ?? 0;
+    if (count) present.set(match[0], count - 1);
+    else missing.push({ token: match[0], start: match.index });
   }
   if (missing.length === 0) return translated;
   let result = translated;
@@ -505,11 +637,13 @@ export function restoreFootnoteRefs(sourceMarkdown: string, translated: string):
         }
       }
     }
-    if (insertAt === -1) insertAt = at;
+    insertAt = inlineBoundary(sourceMarkdown, start, result, insertAt === -1 ? at : insertAt);
     result = result.slice(0, insertAt) + token + result.slice(insertAt);
   }
   return result;
 }
+
+type CitationBlocks = Readonly<Record<string, { text: string; citationOffsets?: number[] }>>;
 
 /** 枚举正文顶层节点并对每个有译文的可翻译块生成编辑（与 collectBlocks 同一遍历顺序） */
 function collectEdits(
@@ -518,14 +652,31 @@ function collectEdits(
   translations: ReadonlyMap<number, string>,
   mode: Exclude<PaperViewMode, "original">,
   footnotes?: ReadonlyMap<string, string>,
+  citationBlocks?: CitationBlocks,
 ): Edit[] {
   const edits: Edit[] = [];
   let index = 0;
   /** 取当前块译文；无译文/空白译文返回 null（该块保持原文） */
-  const take = (): string | null => {
-    const text = translations.get(index);
-    index += 1;
-    return text?.trim() ? text : null;
+  const take = (node: MdNode): string | null => {
+    const key = index++;
+    const text = translations.get(key);
+    if (!text?.trim()) return null;
+    if (mode !== "translated") return text; // 双语模式原文自带引用
+    const links = sourceCitations(node);
+    const cached = citationBlocks?.[key];
+    if (cached?.citationOffsets) {
+      if (cached.text !== text) return null;
+      return renderPaperCitations(text, links, cached.citationOffsets);
+    }
+    // 旧译本没有偏移。只有整段逐字相同时才可直接复用源位置。
+    if (links.length && text === extractText(node)) {
+      return renderPaperCitations(
+        text,
+        links,
+        links.map((c) => c.start),
+      );
+    }
+    return text;
   };
   // 对照模式顶层块的译文 div 前后都必须有空行：MinerU 产物常见"标题/引用与下一段无空行分隔"
   // （# H\nP 在 CommonMark 中是两个块），若只在 div 前补空行，</div> 与后续块粘连（单 \n），
@@ -541,12 +692,15 @@ function collectEdits(
     switch (node.type) {
       case "heading":
       case "paragraph": {
-        const text = take();
+        const text = take(node);
         if (!text) break;
         const span = contentSpan(node);
         if (!span) break;
         if (mode === "translated") {
-          edits.push({ ...span, text: oneLine(restoreRefs(body.slice(nodeStart, nodeEnd), text)) });
+          const source = body.slice(nodeStart, nodeEnd);
+          // 未通过条目核实的段仍参与翻译，独立落点必须留在段首。
+          const anchor = REF_START.exec(source)?.[0] ?? "";
+          edits.push({ ...span, text: anchor + oneLine(restoreRefs(source, text)) });
         } else {
           edits.push({ start: nodeEnd, end: nodeEnd, text: trailingDiv(text) });
         }
@@ -554,7 +708,7 @@ function collectEdits(
       }
       case "list":
         for (const item of node.children ?? []) {
-          const text = take();
+          const text = take(item);
           if (!text) continue;
           const start = offsetOf(item.position?.start, item);
           const end = offsetOf(item.position?.end, item);
@@ -569,7 +723,7 @@ function collectEdits(
         }
         break;
       case "blockquote": {
-        const text = take();
+        const text = take(node);
         if (!text) break;
         if (mode === "translated") {
           const quoted = restoreRefs(body.slice(nodeStart, nodeEnd), text)
@@ -585,7 +739,7 @@ function collectEdits(
       case "table":
         for (const row of node.children ?? []) {
           for (const cell of row.children ?? []) {
-            const text = take();
+            const text = take(cell);
             if (!text) continue;
             const span = contentSpan(cell);
             if (!span) continue;
@@ -721,10 +875,11 @@ export function buildPaperViewMarkdown(
   translations: ReadonlyMap<number, string>,
   mode: Exclude<PaperViewMode, "original">,
   footnotes?: ReadonlyMap<string, string>,
+  citationBlocks?: CitationBlocks,
 ): string {
   const { head, body } = splitBody(markdown);
   const tree = parser.parse(body) as unknown as MdNode;
-  const edits = collectEdits(body, tree.children ?? [], translations, mode, footnotes);
+  const edits = collectEdits(body, tree.children ?? [], translations, mode, footnotes, citationBlocks);
   let result = body;
   for (const edit of [...edits].sort((a, b) => b.start - a.start)) {
     result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
