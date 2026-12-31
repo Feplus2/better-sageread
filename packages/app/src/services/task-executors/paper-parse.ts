@@ -497,6 +497,7 @@ async function runReparseTask(
         { id: payload.paperId, title: payload.title },
         progress.paper_dir as string,
         meta ?? undefined,
+        { pdfPath, degenerate: progress.degenerate, incomplete: progress.incomplete },
       );
       ctx.reportExtra({ stages: allDoneStages(stagesOf(task.taskId)) });
       ctx.report(100, `已更新《${payload.title}》`);
@@ -508,9 +509,9 @@ async function runReparseTask(
         incomplete: progress.incomplete === true,
       } satisfies PaperParseResult);
       toast.success(`重新解析完成：《${payload.title}》`);
-      // 完整性/退化警告与原批量路径同口径（converter 守卫 + 本地检测双通道）
-      if (suspect || progress.degenerate === true || progress.incomplete === true) {
-        toast.warning(`《${payload.title}》重解析后检测到内容异常（退化循环或内容缺失），建议换引擎重试`, {
+      // 转换器的明确告警已在替换前拦下，本地启发式检测仅作提示。
+      if (suspect) {
+        toast.warning(`《${payload.title}》重解析后可能有异常重复内容，请核对原文`, {
           duration: 8000,
         });
       }
@@ -777,12 +778,12 @@ async function settleRecoveredDone(
       // 无 metadata.json：照样替换
     }
     try {
-      const suspect = await replacePaperWithConverted({ id: paperId, title }, done.paperDir, meta ?? undefined);
+      const suspect = await replacePaperWithConverted({ id: paperId, title }, done.paperDir, meta ?? undefined, done);
       occ.reportExtra({ stages: allDoneStages(stagesOf(taskId)) });
       occ.report(100, `已更新《${title}》`);
       toast.success(`重新解析完成：《${title}》`);
-      if (suspect || done.degenerate === true || done.incomplete === true) {
-        toast.warning(`《${title}》重解析后检测到内容异常（退化循环或内容缺失），建议换引擎重试`, {
+      if (suspect) {
+        toast.warning(`《${title}》重解析后可能有异常重复内容，请核对原文`, {
           duration: 8000,
         });
       }

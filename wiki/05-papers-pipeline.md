@@ -20,7 +20,7 @@
 
 论文 stage1 = 云端视觉解析（MinerU VLM 后端或 PaddleOCR-VL），**对文字版论文也强制 OCR（`ocr=True`）走生成式识别**——因为 MinerU pipeline 后端（文字层直取）的公式模型实测是字符错误元凶（`(14)→(I4)` 等），于 2026-08-13 被否决下线（决策记录 `docs/papers-converter-integration.md:59`）。当前默认 `paperEngine: "mineru"`（`store/converter-store.ts:9-14,44`）。
 
-> 代码滞后点：`paper_converter.rs:31,59` 的注释与兜底默认值仍写 paddleocr——前端总是显式传 engine，Rust 默认值是死路径；`--model pipeline --no-ocr` 透传逻辑仍完整保留（:62-77），属"UI 下线、通道保留"的手动降级通道。备选 provider（PaddleOCR-VL）经 sidecar 的 `--provider/--model` 参数切换（:43-93）。
+> 0.5.2 的桌面设置默认 MinerU VLM。选择百度时显式传入 `--provider paddleocr --model PaddleOCR-VL-1.8`。旧配置的 `mineru-pipeline` 仍通过 `--model pipeline --no-ocr` 调用，设置页不再提供该选项。
 
 ### 光栅化重裁（rasterize & re-crop）
 
@@ -97,11 +97,11 @@ converter 侧 `content_processor.py:_split_figure_legends` 处理两种图注形
 - 块/句/锚点模块：`paper-blocks`、`paper-sentences`、`paper-anchors` 一整套——**切块器枚举必须与渲染器 DOM 块严格一致**（翻译对齐依赖这条工程不变量，见第 5 节）
 - 划线/hover：hover 矩形计算与标注落 `book_notes`（`type=annotation|excerpt`，`source` 区分 user/ai）
 - 侧边栏图表：`getFigures` 工具消费 paper.md 的图片 alt 与编号图注段（`captionFrom: "alt"|"block"`，`ai/tools/paper/paper-extras.ts:152-202`），图表面板消费 paper-blocks 提取的 caption（`paper-figures-tab.tsx:71-72`）——转换器幻影图注规则的下游受益者（`fig_caption_text` 是 converter 侧概念，SageRead 仓内无此字段）
-- 质量信号外露：入库后本地复检退化（`utils/degenerate.ts`），`incomplete/qc_warnings` 由 `pages/papers/index.tsx:1017-1026` toast 提示换引擎重解析
+- 首次导入时展示内容缺失或异常重复警告。重新解析收到 `incomplete` 或 `degenerate` 时，`paper-reparse-service.ts` 会在写入前拒绝替换，任务恢复时也执行同一检查。前端启发式检测仅作提示。
 
 ## 8. 文档与代码不一致清单
 
-1. **论文默认引擎**：`docs/papers-converter-integration.md:45` 正文仍写"paddleocr 基线"；实际已改 MinerU-VLM 主引擎（同文档 §六与 `converter-store.ts:44` 才是最新事实）
+1. 论文引擎以 `converter-store.ts` 和 `paper_converter.rs` 为准。独立运行转换器不会读取桌面设置，需单独核对模型参数。
 2. **`SUPPORTED_FILE_EXTS`**：books-converter 文档 §九称多格式导入解锁 epub/pdf/mobi/cbz/fb2/fbz；代码现状仅 `["epub","pdf"]`（`services/constants.ts:23`）
 3. **结构判定模块命名**：`docs/archive/paper-structure-boundary-plan.md` §5 的 `structure_detector.py` 未以该名落地（实际 `cover_detect.py` + `article_boundary.py` + `structure_llm.py`）
 4. **paper.md 存储位置两种说法都成立**：内容存 `books/{id}/`、向量存 `papers/vectors.sqlite`，引用时讲清分离

@@ -11,6 +11,7 @@
 
 import { type PaperMetadata, parseFrontmatter, parsePaperMarkdown } from "@/pages/paper-reader/paper-metadata";
 import {
+  type PaperConvertPendingDone,
   type PaperConvertProgress,
   type ScannedPaper,
   cancelPaperPdfImport,
@@ -158,12 +159,15 @@ export async function reparsePapers(
 
       // 3. 替换产物（zotero 字段保留：先注入新目录 frontmatter，再在合并 metadata 时兜底）
       try {
-        const suspect = await replaceWithConverted(item, outcome.paperDir, metaById[item.id]);
+        const suspect = await replacePaperWithConverted(item, outcome.paperDir, metaById[item.id], {
+          pdfPath,
+          degenerate: outcome.degenerate,
+          incomplete: outcome.incomplete,
+        });
         // 落库成功 → 确认清除 Rust 侧 pending_done（刷新恢复槽；失败则保留供下次启动重试）
         void clearPaperConvertPendingDone(pdfPath).catch(() => {});
         report.done.push(item);
-        // 本地检测 + converter 质量守卫（done.degenerate）+ 完整性闸（done.incomplete）三通道
-        if (suspect || outcome.degenerate || outcome.incomplete) report.suspect.push(item);
+        if (suspect) report.suspect.push(item);
       } catch (error) {
         report.failed.push({ ...item, error: error instanceof Error ? error.message : String(error) });
       }
@@ -181,7 +185,18 @@ export async function reparsePapers(
 
 /** 单篇替换：注入 zotero_key → 扫描新产物 → 合并保留 zotero 字段 → replace_paper_content →
  * references.json 同步（新产物有才拷入；没有则清掉旧文件，避免与新正文错配）。返回是否仍疑似退化 */
-async function replaceWithConverted(item: ReparseItem, paperDir: string, oldMeta?: PaperMetadata): Promise<boolean> {
+export async function replacePaperWithConverted(
+  item: ReparseItem,
+  paperDir: string,
+  oldMeta: PaperMetadata | undefined,
+  result: Pick<PaperConvertPendingDone, "pdfPath" | "incomplete" | "degenerate">,
+): Promise<boolean> {
+  // 重试后转换器仍明确报错时，保留原稿。消费这条完成事件，防止刷新后再把坏稿当新论文导入。
+  if (result.incomplete || result.degenerate) {
+    if (result.pdfPath) await clearPaperConvertPendingDone(result.pdfPath).catch(() => {});
+    const reason = result.incomplete ? "内容可能缺失" : "检测到异常重复";
+    throw new Error(`${reason}，已保留原论文。请更换解析引擎后重试。`);
+  }
   if (oldMeta?.zotero_key) {
     await invoke("inject_zotero_key", {
       paperDir,
@@ -232,13 +247,4 @@ async function replaceWithConverted(item: ReparseItem, paperDir: string, oldMeta
   } catch {
     return false;
   }
-}
-
-/** 队列化重解析（convert-progress-store drain）的单篇产物替换入口 */
-export function replacePaperWithConverted(
-  item: ReparseItem,
-  paperDir: string,
-  oldMeta?: PaperMetadata,
-): Promise<boolean> {
-  return replaceWithConverted(item, paperDir, oldMeta);
 }

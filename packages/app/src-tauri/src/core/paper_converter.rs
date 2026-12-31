@@ -123,7 +123,7 @@ async fn hydrated_pending_done<'a>(
 #[serde(rename_all = "camelCase")]
 pub struct PaperConvertParams {
     pub pdf_path: String,
-    /// 解析引擎（None=sidecar 默认 paddleocr；"paddleocr"|"mineru"|"mineru-pipeline"；GLM 已下线）
+    /// 解析引擎（None=兼容旧调用，使用 paddleocr；"paddleocr"|"mineru"|"mineru-pipeline"；GLM 已下线）
     pub engine: Option<String>,
     pub mineru_token: Option<String>,
     pub paddleocr_token: Option<String>,
@@ -131,6 +131,15 @@ pub struct PaperConvertParams {
     pub llm_base_url: String,
     pub llm_api_key: String,
     pub llm_model: String,
+}
+
+// 安装包只携带 EXE。明确传入用户所选的解析引擎和 Paddle 模型，避免依赖开发机的 .env。
+fn paper_ocr_args(engine: &str) -> Vec<&str> {
+    match engine {
+        "paddleocr" => vec!["--provider", "paddleocr", "--model", "PaddleOCR-VL-1.8"],
+        "mineru-pipeline" => vec!["--provider", "mineru", "--model", "pipeline", "--no-ocr"],
+        other => vec!["--provider", other],
+    }
 }
 
 /// 启动单篇 PDF→paper.md 解析（异步，进度经 `paper-convert://progress` 事件回传）
@@ -152,24 +161,7 @@ pub async fn convert_paper_pdf(app: AppHandle, params: PaperConvertParams) -> Re
         output_dir.to_string_lossy().to_string(),
     ];
     let engine = params.engine.as_deref().unwrap_or("paddleocr");
-    // mineru-pipeline：MinerU pipeline 后端 + 不强制 OCR（文字版论文直取文本层——
-    // 零幻觉、按整块裁图不拆子图；扫描版/疑难件仍用 vlm 或 paddleocr）
-    let (engine, model, no_ocr) = match engine {
-        "mineru-pipeline" => ("mineru", Some("pipeline"), true),
-        other => (other, None, false),
-    };
-    if engine != "paddleocr" {
-        // paddleocr 是 sidecar 默认引擎，显式参数只在非默认时传（保持默认行为面不变）
-        args.push("--provider".to_string());
-        args.push(engine.to_string());
-    }
-    if let Some(m) = model {
-        args.push("--model".to_string());
-        args.push(m.to_string());
-    }
-    if no_ocr {
-        args.push("--no-ocr".to_string());
-    }
+    args.extend(paper_ocr_args(engine).into_iter().map(str::to_owned));
 
     log::info!("[PaperConverter] 启动解析: {} (engine={})", params.pdf_path, engine);
 
@@ -402,4 +394,22 @@ pub async fn clear_paper_convert_pending_done(app: AppHandle, pdf_path: Option<S
     }
     persist_pending_done(&app, &pendings);
     Ok(())
+}
+
+#[cfg(test)]
+mod paper_ocr_tests {
+    use super::paper_ocr_args;
+
+    #[test]
+    fn selected_engine_controls_cli_without_env_file() {
+        assert_eq!(paper_ocr_args("mineru"), ["--provider", "mineru"]);
+        assert_eq!(
+            paper_ocr_args("paddleocr"),
+            ["--provider", "paddleocr", "--model", "PaddleOCR-VL-1.8"]
+        );
+        assert_eq!(
+            paper_ocr_args("mineru-pipeline"),
+            ["--provider", "mineru", "--model", "pipeline", "--no-ocr"]
+        );
+    }
 }

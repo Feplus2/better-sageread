@@ -40,12 +40,12 @@ papers 页「导入 PDF」按钮
 
 ## 四、SageRead 侧落地（2026-08-04）
 
-- sidecar：`binaries/papers_converter-x86_64-pc-windows-msvc.exe`（gitignore 不入库）+ tauri.conf externalBin + capabilities shell allow-spawn/kill
+- sidecar：`binaries/papers_converter-x86_64-pc-windows-msvc.exe`（随 Git 版本固定，打包前核对二进制摘要）+ tauri.conf externalBin + capabilities shell allow-spawn/kill
 - Rust `core/paper_converter.rs`：`convert_paper_pdf` / `cancel_paper_convert` / `PaperConverterState`（事件转发同 Books 模式）
-- 设置（converter-store，本机不入备份/同步）：`paperEngine`（paddleocr 基线 / mineru 表格备选 / glm 第二备选）+ `glmApiKey`；MinerU/PaddleOCR Token 与书籍转换共享
+- 桌面论文引擎由 `paperEngine` 控制。默认 MinerU VLM。0.5.2 选择百度时显式传入 `--provider paddleocr --model PaddleOCR-VL-1.8`。旧版 `mineru-pipeline` 配置仍可读取，GLM 不在设置选项中。
 - 设置页「PDF 转换」：书籍引擎与论文引擎两个选择区（Token 按引擎条件显示）
 - papers 页：「导入 PDF」主按钮 + 四阶段进度对话框（关闭即取消；成功复用 importPapers 入库，选中文件夹时自动挂载）；导入 PDF 支持多篇批量（点选 multiple + 拖入多文件，前端串行队列逐篇转换）
-- 解析产物：`{appData}/papers-converter/{slug}/{paper.md,images/,source.pdf}`（staging 缓存在 sidecar 输出目录 `_staging/`）
+- 解析产物位于 `{appData}/papers-converter/{slug}/`。除正文、图片与源文件外，转换器还会写 `conversion-audit.json` 供核查，暂存目录为 `_staging/`。重新解析遇到 `incomplete` 或 `degenerate` 时保留原稿，首次导入仍可带警告入库。
 
 ## 五、验证
 
