@@ -165,6 +165,9 @@ export interface PaperReaderProps {
   sourceBlocks?: PaperBlock[] | null;
 }
 
+/** 连续滚动期间暂停句子命中测试，只延后这段时间内的鼠标移动。 */
+const HOVER_SCROLL_IDLE_MS = 100;
+
 /** 本文内搜索高亮的 CSS Custom Highlight 注册名（样式见 index.css） */
 const PAPER_SEARCH_HIGHLIGHT = "paper-search";
 const PAPER_SEARCH_CURRENT_HIGHLIGHT = "paper-search-current";
@@ -963,16 +966,14 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
   // 对照模式联动 hover：命中句的对侧对应句 Range（无对齐/换算失败为 null，只显本侧）
   const hoverLinkedRangeRef = useRef<Range | null>(null);
   const [hoverRects, setHoverRects] = useState<HoverRect[] | null>(null);
-  const hoverRafRef = useRef(0);
+  const cancelPendingHoverRef = useRef<(() => void) | null>(null);
+  const hoverResumeAtRef = useRef(0);
   const lastMouseRef = useRef<{ x: number; y: number; target: EventTarget | null } | null>(null);
 
-  // 清除同步化：取消未消费的 rAF 并丢掉最后坐标——否则 mouseleave 后 pending 帧会
-  // 用最后坐标重画覆盖层，形成"残影"（鼠标已离开但高亮常驻）
+  // 离开、滚动或重排后，不能用旧坐标重新画出高亮。
   const clearHover = useCallback(() => {
-    if (hoverRafRef.current) {
-      cancelAnimationFrame(hoverRafRef.current);
-      hoverRafRef.current = 0;
-    }
+    cancelPendingHoverRef.current?.();
+    cancelPendingHoverRef.current = null;
     lastMouseRef.current = null;
     hoverRangeRef.current = null;
     hoverLinkedRangeRef.current = null;
@@ -1134,16 +1135,24 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     [clearHover, locateSentenceAtPoint, locateLinkedRange, updateHoverRects],
   );
 
-  // mousemove 经 rAF 节流：每帧最多处理一次，取最新坐标
+  // 平时每帧只处理最后一次移动。滚动间隙的微动延后到停稳时处理，若继续滚动则取消。
   const handleMouseMove = useCallback(
     (event: React.MouseEvent) => {
       lastMouseRef.current = { x: event.clientX, y: event.clientY, target: event.target };
-      if (hoverRafRef.current) return;
-      hoverRafRef.current = requestAnimationFrame(() => {
-        hoverRafRef.current = 0;
+      if (cancelPendingHoverRef.current) return;
+      const run = () => {
+        cancelPendingHoverRef.current = null;
         const last = lastMouseRef.current;
         if (last) processHover(last.x, last.y, last.target);
-      });
+      };
+      const wait = hoverResumeAtRef.current - performance.now();
+      if (wait > 0) {
+        const timer = window.setTimeout(run, wait);
+        cancelPendingHoverRef.current = () => window.clearTimeout(timer);
+      } else {
+        const frame = requestAnimationFrame(run);
+        cancelPendingHoverRef.current = () => cancelAnimationFrame(frame);
+      }
     },
     [processHover],
   );
@@ -1168,12 +1177,7 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     return () => observer.disconnect();
   }, [updateHoverRects]);
 
-  // 卸载时取消未消费的 rAF
-  useEffect(() => {
-    return () => {
-      if (hoverRafRef.current) cancelAnimationFrame(hoverRafRef.current);
-    };
-  }, []);
+  useEffect(() => () => cancelPendingHoverRef.current?.(), []);
 
   // 组件卸载时统一释放 blob URL
   useEffect(() => {
@@ -1699,6 +1703,20 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     [paperDir, scrollToFragment],
   );
 
+  // 悬浮层、弹窗和目录状态变化时复用正文，避免 ReactMarkdown 重新解析整篇论文和公式。
+  const markdownContent = useMemo(
+    () => (
+      <ReactMarkdown
+        remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkMath]}
+        rehypePlugins={[rehypePaperTables, rehypeRaw, rehypeMathSourceAttr, rehypeKatex, rehypeSlug, rehypeDelTilde]}
+        components={components}
+      >
+        {renderedBody}
+      </ReactMarkdown>
+    ),
+    [components, renderedBody],
+  );
+
   // C2 AI 标亮：侧栏"AI 重点"生成时的批量 quote → 锚点换算（在当前渲染 DOM 上同步执行）
   const locateQuotes = useCallback((quotes: string[]): (PaperHighlightLocation | null)[] => {
     const container = contentRef.current;
@@ -2219,10 +2237,11 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
     ],
   );
 
-  // 滚动：关闭弹窗（原行为）；按缓存的句子 Range 同步覆盖层位置；顺手记滚动位置（P2 休眠还原用）
+  // 与书籍一致，滚动只清临时高亮。延迟仅作用于悬浮，不拦滚轮、选区或右键。
   const handleScroll = useCallback(() => {
     if (popupRef.current) setPopupState(null);
-    if (hoverRangeRef.current) updateHoverRects();
+    hoverResumeAtRef.current = performance.now() + HOVER_SCROLL_IDLE_MS;
+    if (hoverRangeRef.current || cancelPendingHoverRef.current) clearHover();
     if (scrollRef.current) paperScrollMemory.set(paperDir, scrollRef.current.scrollTop);
     // 转跳后驻留判定：用户手势滚动且偏离基线超阈值 → 清栈隐按钮（程序滚动不置位手势，天然排除）
     if (showJumpBack && userGestureRef.current && baselineRef.current !== null && scrollRef.current) {
@@ -2231,7 +2250,7 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
         setShowJumpBack(false);
       }
     }
-  }, [setPopupState, updateHoverRects, paperDir, showJumpBack]);
+  }, [setPopupState, clearHover, paperDir, showJumpBack]);
 
   const closePopup = useCallback(() => setPopupState(null), [setPopupState]);
 
@@ -2362,20 +2381,7 @@ const PaperReader = forwardRef<PaperReaderHandle, PaperReaderProps>(function Pap
           }}
         >
           {hasMetadata && <MetadataBlock metadata={metadata} viewMode={viewMode} translatedMeta={translatedMeta} />}
-          <ReactMarkdown
-            remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkMath]}
-            rehypePlugins={[
-              rehypePaperTables,
-              rehypeRaw,
-              rehypeMathSourceAttr,
-              rehypeKatex,
-              rehypeSlug,
-              rehypeDelTilde,
-            ]}
-            components={components}
-          >
-            {renderedBody}
-          </ReactMarkdown>
+          {markdownContent}
         </div>
         {showJumpBack && (
           <div className="pointer-events-none sticky bottom-0 z-20 h-0">
