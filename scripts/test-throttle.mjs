@@ -35,7 +35,7 @@ writeFileSync(
 const nullComponent = (name) => `export function ${name}() { return null; }`;
 // Render ApiConfigSection inside React. Its access checks use store hooks.
 const captureControl = (name) =>
-  'export function ' + name + '(props) { globalThis.__apiControls?.push(props); return null; }';
+  `export function ${name}(props) { globalThis.__apiControls?.push(props); return null; }`;
 const stubs = new Map([
   ["@/components/ui/button", captureControl("Button")],
   ["@/components/ui/input", nullComponent("Input")],
@@ -258,8 +258,8 @@ function captureApiConfig(provider) {
     );
     return { controls, updates };
   } finally {
-    delete globalThis.__apiControls;
-    delete globalThis.__providerStoreState;
+    globalThis.__apiControls = undefined;
+    globalThis.__providerStoreState = undefined;
   }
 }
 
