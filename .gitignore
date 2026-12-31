@@ -55,3 +55,8 @@ docs/wechat-article-draft.md
 # 临时验证目录（通配）
 .tmp-*
 .tmp-*.png
+
+# 移动端交互原型、截图与演示脚本留在本地
+/docs/mockups/mobile*demo*/
+/docs/superpowers/plans/*mobile*demo*.md
+/scripts/*mobile*demo*
